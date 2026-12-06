@@ -195,10 +195,16 @@ func ValidateProxyConfigurerForServer(c v1.ProxyConfigurer, s *v1.ServerConfig) 
 }
 
 func validateTCPProxyConfigForServer(c *v1.TCPProxyConfig, s *v1.ServerConfig) error {
+	if s.DisableRemotePortMapping {
+		return errors.New("tcp proxy is not allowed: remote port mapping is disabled on this server")
+	}
 	return nil
 }
 
 func validateUDPProxyConfigForServer(c *v1.UDPProxyConfig, s *v1.ServerConfig) error {
+	if s.DisableRemotePortMapping {
+		return errors.New("udp proxy is not allowed: remote port mapping is disabled on this server")
+	}
 	return nil
 }
 
