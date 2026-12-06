@@ -88,9 +88,18 @@ func checkMetricsConfigBoth(t *testing.T, metrics v1.MetricsServerConfig, web v1
 	client := &v1.ClientCommonConfig{}
 	require.NoError(t, server.Complete())
 	require.NoError(t, client.Complete())
+	server.Auth.AdditionalScopes = []v1.AuthScope{v1.AuthScopeNewWorkConns}
 	// Assign after completion to also check raw empty (wildcard) addresses.
 	server.MetricsServer, server.WebServer = metrics, web
 	client.MetricsServer, client.WebServer = metrics, web
+	if server.WebServer.Port > 0 {
+		server.WebServer.User, server.WebServer.Password = "admin", "admin"
+		client.WebServer.User, client.WebServer.Password = "admin", "admin"
+	}
+	if server.MetricsServer.Port > 0 {
+		server.MetricsServer.User, server.MetricsServer.Password = "admin", "admin"
+		client.MetricsServer.User, client.MetricsServer.Password = "admin", "admin"
+	}
 	validator := NewConfigValidator(nil)
 	_, serverErr := validator.ValidateServerConfig(server)
 	_, clientErr := validator.ValidateClientCommonConfig(client)

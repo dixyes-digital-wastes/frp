@@ -16,12 +16,17 @@ package validation
 
 import (
 	"fmt"
+	"net"
 	"slices"
+	"strings"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 )
 
 func validateWebServerConfig(c *v1.WebServerConfig) error {
+	if err := validateAdminListenerAuth(c.Port, c.Addr, c.User, c.Password, "webServer"); err != nil {
+		return err
+	}
 	if c.TLS != nil {
 		if c.TLS.UseSystemCa {
 			return fmt.Errorf("webServer.tls.useSystemCa is only supported in frpc transport.tls")
@@ -38,6 +43,9 @@ func validateWebServerConfig(c *v1.WebServerConfig) error {
 }
 
 func validateMetricsServerConfig(c *v1.MetricsServerConfig, web *v1.WebServerConfig) error {
+	if err := validateAdminListenerAuth(c.Port, c.Addr, c.User, c.Password, "metricsServer"); err != nil {
+		return err
+	}
 	if err := ValidatePort(c.Port, "metricsServer.port"); err != nil {
 		return err
 	}
@@ -56,6 +64,31 @@ func validateMetricsServerConfig(c *v1.MetricsServerConfig, web *v1.WebServerCon
 		return fmt.Errorf("metricsServer.addr:port conflicts with webServer.addr:port")
 	}
 	return nil
+}
+
+func validateAdminListenerAuth(port int, addr, user, password, name string) error {
+	if port <= 0 {
+		return nil
+	}
+	if (user == "") != (password == "") {
+		return fmt.Errorf("%s.user and %s.password must be set together", name, name)
+	}
+	if !isLoopbackAddr(addr) && (user == "" || password == "") {
+		return fmt.Errorf("%s requires authentication when listening on a non-loopback address", name)
+	}
+	return nil
+}
+
+func isLoopbackAddr(addr string) bool {
+	host := addr
+	if h, _, err := net.SplitHostPort(addr); err == nil {
+		host = h
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
 }
 
 // ValidatePort checks that the network port is in range
