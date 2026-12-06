@@ -251,3 +251,8 @@ func TestNewOidcAuthSetterRejectsInvalidStaticConfig(t *testing.T) {
 	r.Error(err)
 	r.Contains(err.Error(), "cannot specify both auth.oidc.audience and auth.oidc.additionalEndpointParams.audience")
 }
+
+func TestTokenVerifierRequiresAudience(t *testing.T) {
+	_, err := auth.NewTokenVerifier(v1.AuthOIDCServerConfig{})
+	require.ErrorContains(t, err, "audience")
+}
