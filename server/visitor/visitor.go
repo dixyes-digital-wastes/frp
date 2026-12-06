@@ -23,6 +23,7 @@ import (
 
 	libio "github.com/fatedier/golib/io"
 
+	"github.com/fatedier/frp/pkg/auth"
 	netpkg "github.com/fatedier/frp/pkg/util/net"
 	"github.com/fatedier/frp/pkg/util/util"
 )
@@ -50,6 +51,10 @@ func (vm *Manager) Listen(name string, sk string, allowUsers []string) (*netpkg.
 	vm.mu.Lock()
 	defer vm.mu.Unlock()
 
+	if sk == "" {
+		return nil, fmt.Errorf("visitor secret key for [%s] is empty", name)
+	}
+
 	if _, ok := vm.listeners[name]; ok {
 		return nil, fmt.Errorf("custom listener for [%s] is repeated", name)
 	}
@@ -75,7 +80,10 @@ func (vm *Manager) NewConn(name string, conn net.Conn, timestamp int64, signKey 
 	defer vm.mu.RUnlock()
 
 	if l, ok := vm.listeners[name]; ok {
-		if util.GetAuthKey(l.sk, timestamp) != signKey {
+		if err := auth.VerifyAuthTimestamp(timestamp); err != nil {
+			return err
+		}
+		if !util.ConstantTimeEqString(util.GetAuthKey(l.sk, timestamp), signKey) {
 			err = fmt.Errorf("visitor connection of [%s] auth failed", name)
 			return
 		}

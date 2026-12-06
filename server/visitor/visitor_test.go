@@ -64,3 +64,33 @@ func TestManagerNewConnCarriesWireProtocolAndUDPPacketCodec(t *testing.T) {
 	require.Equal(t, wire.UDPPacketCodecBinary, metadata.UDPPacketCodec())
 	require.NoError(t, <-errCh)
 }
+
+func TestManagerListenRejectsEmptySecretKey(t *testing.T) {
+	vm := NewManager()
+	_, err := vm.Listen("stcp", "", []string{"*"})
+	require.ErrorContains(t, err, "secret key")
+}
+
+func TestManagerNewConnRejectsExpiredTimestamp(t *testing.T) {
+	vm := NewManager()
+	listener, err := vm.Listen("stcp", "secret", []string{"*"})
+	require.NoError(t, err)
+	defer listener.Close()
+
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+
+	old := time.Now().Add(-time.Hour).Unix()
+	err = vm.NewConn(
+		"stcp",
+		server,
+		old,
+		util.GetAuthKey("secret", old),
+		false,
+		false,
+		"user",
+		wire.ProtocolV2,
+	)
+	require.ErrorContains(t, err, "timestamp")
+}
