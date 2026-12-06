@@ -19,6 +19,7 @@ import (
 	"net"
 	"reflect"
 	"sync"
+	"time"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 	"github.com/fatedier/frp/pkg/msg"
@@ -60,7 +61,7 @@ func (pxy *XTCPProxy) Run() (remoteAddr string, err error) {
 	if len(allowUsers) == 0 {
 		allowUsers = []string{pxy.GetUserInfo().User}
 	}
-	sidCh, err := pxy.rc.NatHoleController.ListenClient(pxy.GetName(), pxy.cfg.Secretkey, allowUsers)
+	sidCh, err := pxy.rc.NatHoleController.ListenClientWithOwner(pxy.GetName(), pxy.cfg.Secretkey, allowUsers, pxy.GetUserInfo().RunID)
 	if err != nil {
 		return "", err
 	}
@@ -87,6 +88,10 @@ func (pxy *XTCPProxy) Run() (remoteAddr string, err error) {
 
 func writeNatHoleSid(workConn net.Conn, wireProtocol string, sid string) error {
 	workMsgConn := msg.NewConn(workConn, msg.NewReadWriter(workConn, wireProtocol))
+	_ = workConn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	defer func() {
+		_ = workConn.SetWriteDeadline(time.Time{})
+	}()
 	return workMsgConn.WriteMsg(&msg.NatHoleSid{
 		Sid: sid,
 	})

@@ -449,6 +449,7 @@ type Control struct {
 
 	// work connections
 	workConnCh chan *proxy.WorkConn
+	natHoleSem chan struct{}
 
 	// proxies in one client
 	proxies map[string]proxy.Proxy
@@ -506,6 +507,7 @@ func NewControl(ctx context.Context, sessionCtx *SessionContext) (*Control, erro
 	ctl := &Control{
 		sessionCtx:    sessionCtx,
 		workConnCh:    make(chan *proxy.WorkConn, poolCount+workConnPoolCapacityOffset),
+		natHoleSem:    make(chan struct{}, 32),
 		proxies:       make(map[string]proxy.Proxy),
 		poolCount:     poolCount,
 		portsUsedNum:  0,
@@ -779,12 +781,33 @@ func (ctl *Control) worker() {
 	ctl.lifecycleMu.Unlock()
 }
 
+func (ctl *Control) runNatHoleAsync(fn func()) {
+	if ctl.sessionCtx.ServerCfg.DisableXTCP || ctl.sessionCtx.RC.NatHoleController == nil {
+		return
+	}
+	select {
+	case ctl.natHoleSem <- struct{}{}:
+		go func() {
+			defer func() { <-ctl.natHoleSem }()
+			fn()
+		}()
+	default:
+		ctl.xl.Warnf("nathole concurrency limit exceeded, dropping message")
+	}
+}
+
 func (ctl *Control) registerMsgHandlers() {
 	ctl.msgDispatcher.RegisterHandler(&msg.NewProxy{}, ctl.handleNewProxy)
 	ctl.msgDispatcher.RegisterHandler(&msg.Ping{}, ctl.handlePing)
-	ctl.msgDispatcher.RegisterHandler(&msg.NatHoleVisitor{}, msg.AsyncHandler(ctl.handleNatHoleVisitor))
-	ctl.msgDispatcher.RegisterHandler(&msg.NatHoleClient{}, msg.AsyncHandler(ctl.handleNatHoleClient))
-	ctl.msgDispatcher.RegisterHandler(&msg.NatHoleReport{}, msg.AsyncHandler(ctl.handleNatHoleReport))
+	ctl.msgDispatcher.RegisterHandler(&msg.NatHoleVisitor{}, func(m msg.Message) {
+		ctl.runNatHoleAsync(func() { ctl.handleNatHoleVisitor(m) })
+	})
+	ctl.msgDispatcher.RegisterHandler(&msg.NatHoleClient{}, func(m msg.Message) {
+		ctl.runNatHoleAsync(func() { ctl.handleNatHoleClient(m) })
+	})
+	ctl.msgDispatcher.RegisterHandler(&msg.NatHoleReport{}, func(m msg.Message) {
+		ctl.runNatHoleAsync(func() { ctl.handleNatHoleReport(m) })
+	})
 	ctl.msgDispatcher.RegisterHandler(&msg.CloseProxy{}, ctl.handleCloseProxy)
 }
 
@@ -850,17 +873,17 @@ func (ctl *Control) handlePing(m msg.Message) {
 
 func (ctl *Control) handleNatHoleVisitor(m msg.Message) {
 	inMsg := m.(*msg.NatHoleVisitor)
-	ctl.sessionCtx.RC.NatHoleController.HandleVisitor(inMsg, ctl.msgTransporter, ctl.sessionCtx.LoginMsg.User)
+	ctl.sessionCtx.RC.NatHoleController.HandleVisitorWithOwner(inMsg, ctl.msgTransporter, ctl.sessionCtx.LoginMsg.User, ctl.runID)
 }
 
 func (ctl *Control) handleNatHoleClient(m msg.Message) {
 	inMsg := m.(*msg.NatHoleClient)
-	ctl.sessionCtx.RC.NatHoleController.HandleClient(inMsg, ctl.msgTransporter)
+	ctl.sessionCtx.RC.NatHoleController.HandleClientWithOwner(inMsg, ctl.msgTransporter, ctl.runID)
 }
 
 func (ctl *Control) handleNatHoleReport(m msg.Message) {
 	inMsg := m.(*msg.NatHoleReport)
-	ctl.sessionCtx.RC.NatHoleController.HandleReport(inMsg)
+	ctl.sessionCtx.RC.NatHoleController.HandleReportWithOwner(inMsg, ctl.runID)
 }
 
 func (ctl *Control) handleCloseProxy(m msg.Message) {

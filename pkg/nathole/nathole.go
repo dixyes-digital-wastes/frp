@@ -277,12 +277,23 @@ func MakeHole(ctx context.Context, listenConn *net.UDPConn, m *msg.NatHoleResp, 
 		}(conn)
 	}
 
+	closeOthers := func(winner *net.UDPConn) {
+		for _, conn := range listenConns {
+			if conn != winner {
+				_ = conn.Close()
+			}
+		}
+	}
+
 	select {
 	case result := <-resultCh:
+		closeOthers(result.lConn)
 		return result.lConn, result.raddr, nil
 	case <-time.After(timeout):
+		closeOthers(nil)
 		return nil, nil, fmt.Errorf("wait detect message timeout")
 	case <-ctx.Done():
+		closeOthers(nil)
 		return nil, nil, fmt.Errorf("wait detect message canceled")
 	}
 }
@@ -292,9 +303,10 @@ func waitDetectMessage(
 	timeout time.Duration, role string,
 ) (*net.UDPAddr, error) {
 	xl := xlog.FromContextSafe(ctx)
+	deadline := time.Now().Add(timeout)
 	for {
 		buf := pool.GetBuf(1024)
-		_ = conn.SetReadDeadline(time.Now().Add(timeout))
+		_ = conn.SetReadDeadline(deadline)
 		n, raddr, err := conn.ReadFromUDP(buf)
 		_ = conn.SetReadDeadline(time.Time{})
 		if err != nil {

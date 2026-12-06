@@ -286,10 +286,15 @@ func newAnalyzerWithClock(dataReserveDuration time.Duration, clk clock.PassiveCl
 	}
 }
 
+const maxAnalyzerRecords = 10000
+
 func (a *Analyzer) GetRecommandBehaviors(key string, c, v *NatFeature) (mode, index int, _ RecommandBehavior, _ RecommandBehavior) {
 	a.mu.Lock()
 	records, ok := a.records[key]
 	if !ok {
+		if len(a.records) >= maxAnalyzerRecords {
+			a.evictOldestLocked()
+		}
 		records = newMakeHoleRecordsWithClock(c, v, a.clock)
 		a.records[key] = records
 	}
@@ -328,6 +333,23 @@ func (a *Analyzer) ReportSuccess(key string, mode, index int) {
 	records.reportSuccess(mode, index)
 }
 
+func (a *Analyzer) evictOldestLocked() {
+	var victimKey string
+	var victimTime time.Time
+	for key, records := range a.records {
+		records.mu.Lock()
+		ts := records.lastUpdateTime
+		records.mu.Unlock()
+		if victimKey == "" || ts.Before(victimTime) {
+			victimKey = key
+			victimTime = ts
+		}
+	}
+	if victimKey != "" {
+		delete(a.records, victimKey)
+	}
+}
+
 func (a *Analyzer) Clean() (int, int) {
 	now := a.clock.Now()
 	total := 0
@@ -339,7 +361,10 @@ func (a *Analyzer) Clean() (int, int) {
 	total = len(a.records)
 	// clean up records that have not been used for a period of time.
 	for key, records := range a.records {
-		if now.Sub(records.lastUpdateTime) > a.dataReserveDuration {
+		records.mu.Lock()
+		expired := now.Sub(records.lastUpdateTime) > a.dataReserveDuration
+		records.mu.Unlock()
+		if expired {
 			delete(a.records, key)
 			count++
 		}

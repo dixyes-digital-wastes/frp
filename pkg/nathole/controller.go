@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"sync"
@@ -47,13 +48,25 @@ type ClientCfg struct {
 	name       string
 	sk         string
 	allowUsers []string
+	ownerRunID string
 	sidCh      chan string
 }
 
-const maxSessions = 1000
+const (
+	maxSessions         = 1000
+	maxSessionsPerProxy = 64
+	maxNatHoleAddrs     = 8
+)
 
 type Session struct {
+	mu             sync.Mutex
 	sid            string
+	proxyName      string
+	ownerRunID     string
+	visitorRunID   string
+	clientHandled  bool
+	analyzed       bool
+	reported       bool
 	analysisKey    string
 	recommandMode  int
 	recommandIndex int
@@ -125,6 +138,10 @@ func (c *Controller) CleanWorker(ctx context.Context) {
 }
 
 func (c *Controller) ListenClient(name string, sk string, allowUsers []string) (chan string, error) {
+	return c.ListenClientWithOwner(name, sk, allowUsers, "")
+}
+
+func (c *Controller) ListenClientWithOwner(name string, sk string, allowUsers []string, ownerRunID string) (chan string, error) {
 	if sk == "" {
 		return nil, fmt.Errorf("xtcp secret key for [%s] is empty", name)
 	}
@@ -132,7 +149,8 @@ func (c *Controller) ListenClient(name string, sk string, allowUsers []string) (
 		name:       name,
 		sk:         sk,
 		allowUsers: allowUsers,
-		sidCh:      make(chan string),
+		ownerRunID: ownerRunID,
+		sidCh:      make(chan string, 16),
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -156,6 +174,10 @@ func (c *Controller) GenSid() string {
 }
 
 func (c *Controller) HandleVisitor(m *msg.NatHoleVisitor, transporter transport.MessageTransporter, visitorUser string) {
+	c.HandleVisitorWithOwner(m, transporter, visitorUser, "")
+}
+
+func (c *Controller) HandleVisitorWithOwner(m *msg.NatHoleVisitor, transporter transport.MessageTransporter, visitorUser string, visitorRunID string) {
 	if m.PreCheck {
 		c.mu.RLock()
 		cfg, ok := c.clientCfgs[m.ProxyName]
@@ -175,6 +197,8 @@ func (c *Controller) HandleVisitor(m *msg.NatHoleVisitor, transporter transport.
 	sid := c.GenSid()
 	session := &Session{
 		sid:                sid,
+		proxyName:          m.ProxyName,
+		visitorRunID:       visitorRunID,
 		visitorMsg:         m,
 		visitorTransporter: transporter,
 		notifyCh:           make(chan struct{}, 1),
@@ -203,6 +227,16 @@ func (c *Controller) HandleVisitor(m *msg.NatHoleVisitor, transporter transport.
 		if len(c.sessions) >= maxSessions {
 			return fmt.Errorf("too many nathole sessions")
 		}
+		proxySessions := 0
+		for _, s := range c.sessions {
+			if s.proxyName == m.ProxyName {
+				proxySessions++
+			}
+		}
+		if proxySessions >= maxSessionsPerProxy {
+			return fmt.Errorf("too many nathole sessions for proxy")
+		}
+		session.ownerRunID = clientCfg.ownerRunID
 		c.sessions[sid] = session
 		return nil
 	}()
@@ -235,14 +269,30 @@ func (c *Controller) HandleVisitor(m *msg.NatHoleVisitor, transporter transport.
 	}
 
 	// Make hole-punching decisions based on the NAT information of the client and visitor.
-	vResp, cResp, err := c.analysis(session)
-	if err != nil {
-		log.Debugf("sid [%s] analysis error: %v", err)
-		vResp = c.GenNatHoleResponse(session.visitorMsg.TransactionID, nil, err.Error())
-		cResp = c.GenNatHoleResponse(session.clientMsg.TransactionID, nil, err.Error())
+	vResp, cResp, analysisErr := c.analysis(session)
+	if analysisErr != nil {
+		log.Debugf("sid [%s] analysis error: %v", sid, analysisErr)
+		session.mu.Lock()
+		clientTxID := ""
+		clientTr := session.clientTransporter
+		if session.clientMsg != nil {
+			clientTxID = session.clientMsg.TransactionID
+		}
+		session.mu.Unlock()
+		vResp = c.GenNatHoleResponse(session.visitorMsg.TransactionID, nil, analysisErr.Error())
+		cResp = c.GenNatHoleResponse(clientTxID, nil, analysisErr.Error())
+		_ = session.visitorTransporter.Send(vResp)
+		if clientTr != nil {
+			_ = clientTr.Send(cResp)
+		}
+		return
 	}
+	session.mu.Lock()
 	session.cResp = cResp
 	session.vResp = vResp
+	session.analyzed = true
+	clientTr := session.clientTransporter
+	session.mu.Unlock()
 
 	// send response to visitor and client
 	var g errgroup.Group
@@ -259,7 +309,9 @@ func (c *Controller) HandleVisitor(m *msg.NatHoleVisitor, transporter transport.
 		if cResp.DetectBehavior.Role == "sender" {
 			time.Sleep(1 * time.Second)
 		}
-		_ = session.clientTransporter.Send(cResp)
+		if clientTr != nil {
+			_ = clientTr.Send(cResp)
+		}
 		return nil
 	})
 	_ = g.Wait()
@@ -268,15 +320,35 @@ func (c *Controller) HandleVisitor(m *msg.NatHoleVisitor, transporter transport.
 }
 
 func (c *Controller) HandleClient(m *msg.NatHoleClient, transporter transport.MessageTransporter) {
+	c.HandleClientWithOwner(m, transporter, "")
+}
+
+func (c *Controller) HandleClientWithOwner(m *msg.NatHoleClient, transporter transport.MessageTransporter, callerRunID string) {
 	c.mu.RLock()
 	session, ok := c.sessions[m.Sid]
 	c.mu.RUnlock()
 	if !ok {
 		return
 	}
-	log.Tracef("handle client message, sid [%s], server name: %s", session.sid, m.ProxyName)
+	session.mu.Lock()
+	if session.clientHandled {
+		session.mu.Unlock()
+		return
+	}
+	if session.ownerRunID != "" && callerRunID != session.ownerRunID {
+		session.mu.Unlock()
+		return
+	}
+	if m.ProxyName != "" && m.ProxyName != session.proxyName {
+		session.mu.Unlock()
+		return
+	}
+	session.clientHandled = true
 	session.clientMsg = m
 	session.clientTransporter = transporter
+	session.mu.Unlock()
+
+	log.Tracef("handle client message, sid [%s], server name: %s", session.sid, m.ProxyName)
 	select {
 	case session.notifyCh <- struct{}{}:
 	default:
@@ -284,6 +356,10 @@ func (c *Controller) HandleClient(m *msg.NatHoleClient, transporter transport.Me
 }
 
 func (c *Controller) HandleReport(m *msg.NatHoleReport) {
+	c.HandleReportWithOwner(m, "")
+}
+
+func (c *Controller) HandleReportWithOwner(m *msg.NatHoleReport, callerRunID string) {
 	c.mu.RLock()
 	session, ok := c.sessions[m.Sid]
 	c.mu.RUnlock()
@@ -291,11 +367,26 @@ func (c *Controller) HandleReport(m *msg.NatHoleReport) {
 		log.Tracef("sid [%s] report make hole success: %v, but session not found", m.Sid, m.Success)
 		return
 	}
+	session.mu.Lock()
+	if !session.analyzed || session.reported {
+		session.mu.Unlock()
+		return
+	}
+	if session.visitorRunID != "" && callerRunID != session.visitorRunID && (session.ownerRunID == "" || callerRunID != session.ownerRunID) {
+		session.mu.Unlock()
+		return
+	}
+	session.reported = true
+	analysisKey := session.analysisKey
+	mode := session.recommandMode
+	index := session.recommandIndex
+	session.mu.Unlock()
+
 	if m.Success {
-		c.analyzer.ReportSuccess(session.analysisKey, session.recommandMode, session.recommandIndex)
+		c.analyzer.ReportSuccess(analysisKey, mode, index)
 	}
 	log.Infof("sid [%s] report make hole success: %v, mode %v, index %v",
-		m.Sid, m.Success, session.recommandMode, session.recommandIndex)
+		m.Sid, m.Success, mode, index)
 }
 
 func (c *Controller) GenNatHoleResponse(transactionID string, session *Session, errInfo string) *msg.NatHoleResp {
@@ -359,6 +450,42 @@ func (c *Controller) analysis(session *Session) (*msg.NatHoleResp, *msg.NatHoleR
 	return vResp, cResp, nil
 }
 
+func sanitizeNatHoleAddrs(addrs []string, allowPrivate bool) []string {
+	seen := make(map[string]struct{}, min(len(addrs), maxNatHoleAddrs))
+	out := make([]string, 0, min(len(addrs), maxNatHoleAddrs))
+	for _, raw := range addrs {
+		if len(out) >= maxNatHoleAddrs {
+			break
+		}
+		host, portStr, err := net.SplitHostPort(raw)
+		if err != nil {
+			continue
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port <= 0 || port > 65535 {
+			continue
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			continue
+		}
+		ip = ip.Unmap()
+		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			continue
+		}
+		if !allowPrivate && ip.IsPrivate() {
+			continue
+		}
+		normalized := net.JoinHostPort(ip.String(), portStr)
+		if _, dup := seen[normalized]; dup {
+			continue
+		}
+		seen[normalized] = struct{}{}
+		out = append(out, normalized)
+	}
+	return out
+}
+
 func newNatHoleResponse(
 	transactionID string,
 	sid string,
@@ -370,8 +497,8 @@ func newNatHoleResponse(
 	readTimeoutMs int,
 	portsDifference int,
 ) *msg.NatHoleResp {
-	compactCandidateAddrs := slices.Compact(candidateAddrs)
-	compactAssistedAddrs := slices.Compact(assistedAddrs)
+	compactCandidateAddrs := sanitizeNatHoleAddrs(candidateAddrs, true)
+	compactAssistedAddrs := sanitizeNatHoleAddrs(assistedAddrs, true)
 	return &msg.NatHoleResp{
 		TransactionID:  transactionID,
 		Sid:            sid,
@@ -386,7 +513,7 @@ func newNatHoleResponse(
 			ReadTimeoutMs:     readTimeoutMs,
 			SendRandomPorts:   behavior.PortsRandomNumber,
 			ListenRandomPorts: behavior.ListenRandomPorts,
-			CandidatePorts:    getRangePorts(candidateAddrs, portsDifference, behavior.PortsRangeNumber),
+			CandidatePorts:    getRangePorts(compactCandidateAddrs, portsDifference, behavior.PortsRangeNumber),
 		},
 	}
 }
