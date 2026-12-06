@@ -76,7 +76,7 @@ type ServerCommonConf struct {
 	// HTTP server, in seconds. By default, this value is 60.
 	VhostHTTPTimeout int64 `ini:"vhost_http_timeout" json:"vhost_http_timeout"`
 	// DashboardAddr specifies the address that the dashboard binds to. By
-	// default, this value is "0.0.0.0".
+	// default, this value is "127.0.0.1".
 	DashboardAddr string `ini:"dashboard_addr" json:"dashboard_addr"`
 	// DashboardPort specifies the port that the dashboard listens on. If this
 	// value is 0, the dashboard will not be started. By default, this value is
@@ -207,7 +207,7 @@ type ServerCommonConf struct {
 func GetDefaultServerConf() ServerCommonConf {
 	return ServerCommonConf{
 		ServerConfig:           legacyauth.GetDefaultServerConf(),
-		DashboardAddr:          "0.0.0.0",
+		DashboardAddr:          "127.0.0.1",
 		LogFile:                "console",
 		LogWay:                 "console",
 		DetailedErrorsToClient: true,
