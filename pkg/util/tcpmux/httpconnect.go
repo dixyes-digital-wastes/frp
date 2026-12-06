@@ -25,6 +25,7 @@ import (
 	libnet "github.com/fatedier/golib/net"
 
 	httppkg "github.com/fatedier/frp/pkg/util/http"
+	"github.com/fatedier/frp/pkg/util/util"
 	"github.com/fatedier/frp/pkg/util/vhost"
 )
 
@@ -50,7 +51,8 @@ func NewHTTPConnectTCPMuxer(listener net.Listener, passthrough bool, timeout tim
 }
 
 func (muxer *HTTPConnectTCPMuxer) readHTTPConnectRequest(rd io.Reader) (host, httpUser, httpPwd string, err error) {
-	bufioReader := bufio.NewReader(rd)
+	const maxRequestSize = 64 << 10
+	bufioReader := bufio.NewReader(io.LimitReader(rd, maxRequestSize+1))
 
 	req, err := http.ReadRequest(bufioReader)
 	if err != nil {
@@ -84,7 +86,7 @@ func (muxer *HTTPConnectTCPMuxer) sendConnectResponse(c net.Conn, _ map[string]s
 func (muxer *HTTPConnectTCPMuxer) auth(c net.Conn, username, password string, reqInfo map[string]string) (bool, error) {
 	reqUsername := reqInfo["HTTPUser"]
 	reqPassword := reqInfo["HTTPPwd"]
-	if username == reqUsername && password == reqPassword {
+	if util.ConstantTimeEqString(username, reqUsername) && util.ConstantTimeEqString(password, reqPassword) {
 		return true, nil
 	}
 
