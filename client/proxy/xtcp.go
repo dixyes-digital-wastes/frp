@@ -173,11 +173,11 @@ func (pxy *XTCPProxy) listenByKCP(listenConn *net.UDPConn, raddr *net.UDPAddr, s
 			xl.Errorf("accept connection error: %v", err)
 			return
 		}
-		go pxy.HandleTCPWorkConnection(muxConn, startWorkConnMsg, []byte(pxy.cfg.Secretkey))
+		go pxy.HandleTCPWorkConnectionWithRole(muxConn, startWorkConnMsg, []byte(pxy.cfg.Secretkey), netpkg.AEADCryptoRoleServer)
 	}
 }
 
-func (pxy *XTCPProxy) listenByQUIC(listenConn *net.UDPConn, _ *net.UDPAddr, startWorkConnMsg *msg.StartWorkConn) {
+func (pxy *XTCPProxy) listenByQUIC(listenConn *net.UDPConn, raddr *net.UDPAddr, startWorkConnMsg *msg.StartWorkConn) {
 	xl := pxy.xl
 	defer listenConn.Close()
 
@@ -198,11 +198,25 @@ func (pxy *XTCPProxy) listenByQUIC(listenConn *net.UDPConn, _ *net.UDPAddr, star
 		xl.Warnf("dial quic error: %v", err)
 		return
 	}
-	// only accept one connection from raddr
-	c, err := quicListener.Accept(pxy.ctx)
-	if err != nil {
-		xl.Errorf("quic accept connection error: %v", err)
-		return
+	defer quicListener.Close()
+	// only accept one connection from the verified hole-punch peer raddr
+	var c *quic.Conn
+	for {
+		conn, err := quicListener.Accept(pxy.ctx)
+		if err != nil {
+			xl.Errorf("quic accept connection error: %v", err)
+			return
+		}
+		if raddr != nil {
+			peerAddr, ok := conn.RemoteAddr().(*net.UDPAddr)
+			if !ok || !peerAddr.IP.Equal(raddr.IP) || peerAddr.Port != raddr.Port {
+				xl.Warnf("rejected unexpected quic peer %s (expected %s)", conn.RemoteAddr().String(), raddr.String())
+				_ = conn.CloseWithError(0, "unexpected peer")
+				continue
+			}
+		}
+		c = conn
+		break
 	}
 	for {
 		stream, err := c.AcceptStream(pxy.ctx)
@@ -211,6 +225,6 @@ func (pxy *XTCPProxy) listenByQUIC(listenConn *net.UDPConn, _ *net.UDPAddr, star
 			_ = c.CloseWithError(0, "")
 			return
 		}
-		go pxy.HandleTCPWorkConnection(netpkg.QuicStreamToNetConn(stream, c), startWorkConnMsg, []byte(pxy.cfg.Secretkey))
+		go pxy.HandleTCPWorkConnectionWithRole(netpkg.QuicStreamToNetConn(stream, c), startWorkConnMsg, []byte(pxy.cfg.Secretkey), netpkg.AEADCryptoRoleServer)
 	}
 }

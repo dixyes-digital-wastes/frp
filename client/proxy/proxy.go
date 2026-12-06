@@ -135,6 +135,10 @@ func (pxy *BaseProxy) Close() {
 // to return compression resources to the pool. It is safe to not call recycle,
 // in which case resources will be garbage collected normally.
 func (pxy *BaseProxy) wrapWorkConn(conn net.Conn, encKey []byte) (io.ReadWriteCloser, func(), error) {
+	return pxy.wrapWorkConnWithRole(conn, encKey, netpkg.AEADCryptoRoleClient)
+}
+
+func (pxy *BaseProxy) wrapWorkConnWithRole(conn net.Conn, encKey []byte, role netpkg.AEADCryptoRole) (io.ReadWriteCloser, func(), error) {
 	var rwc io.ReadWriteCloser = conn
 	if pxy.limiter != nil {
 		rwc = libio.WrapReadWriteCloser(limit.NewReader(conn, pxy.limiter), limit.NewWriter(conn, pxy.limiter), func() error {
@@ -143,7 +147,7 @@ func (pxy *BaseProxy) wrapWorkConn(conn net.Conn, encKey []byte) (io.ReadWriteCl
 	}
 	if pxy.baseCfg.Transport.UseEncryption {
 		var err error
-		rwc, err = netpkg.NewWorkConnCryptoReadWriter(rwc, encKey, netpkg.AEADCryptoRoleClient)
+		rwc, err = netpkg.NewWorkConnCryptoReadWriter(rwc, encKey, role)
 		if err != nil {
 			conn.Close()
 			return nil, nil, fmt.Errorf("create encryption stream error: %w", err)
@@ -171,6 +175,10 @@ func (pxy *BaseProxy) InWorkConn(conn net.Conn, m *msg.StartWorkConn) {
 
 // Common handler for tcp work connections.
 func (pxy *BaseProxy) HandleTCPWorkConnection(workConn net.Conn, m *msg.StartWorkConn, encKey []byte) {
+	pxy.HandleTCPWorkConnectionWithRole(workConn, m, encKey, netpkg.AEADCryptoRoleClient)
+}
+
+func (pxy *BaseProxy) HandleTCPWorkConnectionWithRole(workConn net.Conn, m *msg.StartWorkConn, encKey []byte, role netpkg.AEADCryptoRole) {
 	xl := pxy.xl
 	baseCfg := pxy.baseCfg
 
@@ -197,7 +205,7 @@ func (pxy *BaseProxy) HandleTCPWorkConnection(workConn net.Conn, m *msg.StartWor
 		}
 	}
 
-	remote, recycleFn, err := pxy.wrapWorkConn(workConn, encKey)
+	remote, recycleFn, err := pxy.wrapWorkConnWithRole(workConn, encKey, role)
 	if err != nil {
 		xl.Errorf("wrap work connection: %v", err)
 		return
