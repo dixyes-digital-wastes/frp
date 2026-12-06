@@ -25,10 +25,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fatedier/golib/errors"
 	"github.com/samber/lo"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/fatedier/frp/pkg/auth"
 	"github.com/fatedier/frp/pkg/msg"
 	"github.com/fatedier/frp/pkg/transport"
 	"github.com/fatedier/frp/pkg/util/log"
@@ -49,6 +49,8 @@ type ClientCfg struct {
 	allowUsers []string
 	sidCh      chan string
 }
+
+const maxSessions = 1000
 
 type Session struct {
 	sid            string
@@ -189,8 +191,17 @@ func (c *Controller) HandleVisitor(m *msg.NatHoleVisitor, transporter transport.
 		if !ok {
 			return fmt.Errorf("xtcp server for [%s] doesn't exist", m.ProxyName)
 		}
+		if err := auth.VerifyAuthTimestamp(m.Timestamp); err != nil {
+			return err
+		}
 		if !util.ConstantTimeEqString(m.SignKey, util.GetAuthKey(clientCfg.sk, m.Timestamp)) {
 			return fmt.Errorf("xtcp connection of [%s] auth failed", m.ProxyName)
+		}
+		if !slices.Contains(clientCfg.allowUsers, visitorUser) && !slices.Contains(clientCfg.allowUsers, "*") {
+			return fmt.Errorf("xtcp visitor user [%s] not allowed for [%s]", visitorUser, m.ProxyName)
+		}
+		if len(c.sessions) >= maxSessions {
+			return fmt.Errorf("too many nathole sessions")
 		}
 		c.sessions[sid] = session
 		return nil
@@ -208,9 +219,10 @@ func (c *Controller) HandleVisitor(m *msg.NatHoleVisitor, transporter transport.
 		delete(c.sessions, sid)
 	}()
 
-	if err := errors.PanicToError(func() {
-		clientCfg.sidCh <- sid
-	}); err != nil {
+	select {
+	case clientCfg.sidCh <- sid:
+	default:
+		_ = transporter.Send(c.GenNatHoleResponse(m.TransactionID, nil, "nathole server is busy"))
 		return
 	}
 
