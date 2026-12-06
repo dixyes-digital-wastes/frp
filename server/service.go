@@ -589,7 +589,7 @@ func (svr *Service) handleConnectionWithSession(
 		}
 	}()
 
-	acceptedConn, err := svr.acceptConnection(ctx, conn)
+	acceptedConn, err := svr.acceptConnection(ctx, conn, internal)
 	if err != nil {
 		log.Tracef("failed to accept frp connection: %v", err)
 		conn.Close()
@@ -736,7 +736,7 @@ type acceptedConnection struct {
 	firstMsg           msg.Message
 }
 
-func (svr *Service) acceptConnection(ctx context.Context, conn net.Conn) (*acceptedConnection, error) {
+func (svr *Service) acceptConnection(ctx context.Context, conn net.Conn, internal bool) (*acceptedConnection, error) {
 	_ = conn.SetReadDeadline(time.Now().Add(connReadTimeout))
 	checkedConn, isV2, err := wire.CheckMagic(conn)
 	if err != nil {
@@ -747,7 +747,7 @@ func (svr *Service) acceptConnection(ctx context.Context, conn net.Conn) (*accep
 	if isV2 {
 		wireProtocol = wire.ProtocolV2
 	}
-	if svr.cfg != nil {
+	if !internal && svr.cfg != nil {
 		if required := svr.cfg.Transport.RequireWireProtocol; required != "" && required != wireProtocol {
 			return nil, fmt.Errorf("wire protocol %s is not allowed, require %s", wireProtocol, required)
 		}

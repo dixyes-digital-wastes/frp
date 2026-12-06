@@ -15,12 +15,17 @@
 package ssh
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 
@@ -28,6 +33,11 @@ import (
 	"github.com/fatedier/frp/pkg/transport"
 	"github.com/fatedier/frp/pkg/util/log"
 	netpkg "github.com/fatedier/frp/pkg/util/net"
+)
+
+const (
+	maxAuthorizedKeysFileBytes = 1 << 20 // 1 MiB
+	maxSSHGatewayConns         = 1024
 )
 
 type Gateway struct {
@@ -39,6 +49,7 @@ type Gateway struct {
 	sshConfig          *ssh.ServerConfig
 	handshakeTimeout   time.Duration
 	maxChannelsPerConn int
+	connSem            chan struct{}
 }
 
 func NewGateway(
@@ -56,12 +67,15 @@ func NewGateway(
 		privateKeyBytes, err = os.ReadFile(cfg.PrivateKeyFile)
 	} else {
 		if cfg.AutoGenPrivateKeyPath != "" {
-			privateKeyBytes, _ = os.ReadFile(cfg.AutoGenPrivateKeyPath)
+			privateKeyBytes, err = os.ReadFile(cfg.AutoGenPrivateKeyPath)
+			if err != nil && errors.Is(err, os.ErrNotExist) {
+				err = nil
+			}
 		}
-		if len(privateKeyBytes) == 0 {
+		if err == nil && len(privateKeyBytes) == 0 {
 			privateKeyBytes, err = transport.NewRandomPrivateKey()
 			if err == nil && cfg.AutoGenPrivateKeyPath != "" {
-				err = os.WriteFile(cfg.AutoGenPrivateKeyPath, privateKeyBytes, 0o600)
+				err = writePrivateKeyExclusive(cfg.AutoGenPrivateKeyPath, privateKeyBytes)
 			}
 		}
 	}
@@ -113,7 +127,21 @@ func NewGateway(
 		sshConfig:          sshConfig,
 		handshakeTimeout:   handshakeTimeout,
 		maxChannelsPerConn: maxChannelsPerConn,
+		connSem:            make(chan struct{}, maxSSHGatewayConns),
 	}, nil
+}
+
+func writePrivateKeyExclusive(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	return f.Close()
 }
 
 func (g *Gateway) Run() {
@@ -122,7 +150,16 @@ func (g *Gateway) Run() {
 		if err != nil {
 			return
 		}
-		go g.handleConn(conn)
+		select {
+		case g.connSem <- struct{}{}:
+			go func() {
+				defer func() { <-g.connSem }()
+				g.handleConn(conn)
+			}()
+		default:
+			log.Warnf("ssh tunnel gateway max connections reached, dropping connection from %s", conn.RemoteAddr().String())
+			_ = conn.Close()
+		}
 	}
 }
 
@@ -143,17 +180,54 @@ func (g *Gateway) handleConn(conn net.Conn) {
 }
 
 func sanitizeLogText(s string) string {
-	return strings.NewReplacer("\n", "\\n", "\r", "\\r").Replace(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\n':
+			b.WriteString("\\n")
+		case r == '\r':
+			b.WriteString("\\r")
+		case unicode.IsControl(r) || r == '\u2028' || r == '\u2029':
+			fmt.Fprintf(&b, "\\x%02x", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func loadAuthorizedKeysFromFile(path string) (map[string]string, error) {
-	authorizedKeysMap := make(map[string]string) // value is username
-	authorizedKeysBytes, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
+	defer f.Close()
+
+	authorizedKeysBytes, err := io.ReadAll(io.LimitReader(f, maxAuthorizedKeysFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(authorizedKeysBytes) > maxAuthorizedKeysFileBytes {
+		return nil, fmt.Errorf("authorized_keys file exceeds %d bytes", maxAuthorizedKeysFileBytes)
+	}
+
+	authorizedKeysMap := make(map[string]string) // value is username
 	for len(authorizedKeysBytes) > 0 {
-		pubKey, comment, options, rest, err := ssh.ParseAuthorizedKey(authorizedKeysBytes)
+		trimmed := bytes.TrimLeft(authorizedKeysBytes, " \t\r\n")
+		if len(trimmed) == 0 {
+			break
+		}
+		if trimmed[0] == '#' {
+			idx := bytes.IndexByte(trimmed, '\n')
+			if idx < 0 {
+				break
+			}
+			authorizedKeysBytes = trimmed[idx+1:]
+			continue
+		}
+
+		pubKey, comment, options, rest, err := ssh.ParseAuthorizedKey(trimmed)
 		if err != nil {
 			return nil, err
 		}
@@ -165,7 +239,20 @@ func loadAuthorizedKeysFromFile(path string) (map[string]string, error) {
 		if user == "" {
 			return nil, fmt.Errorf("authorized key has no comment for user mapping")
 		}
-		authorizedKeysMap[string(pubKey.Marshal())] = user
+		if len(user) > 128 || !utf8.ValidString(user) || strings.Contains(user, ".") {
+			return nil, fmt.Errorf("authorized key user %q is invalid (must not contain '.' or exceed 128 bytes)", sanitizeLogText(user))
+		}
+		for _, r := range user {
+			if unicode.IsControl(r) || unicode.IsSpace(r) {
+				return nil, fmt.Errorf("authorized key user %q contains invalid characters", sanitizeLogText(user))
+			}
+		}
+
+		keyID := string(pubKey.Marshal())
+		if _, exists := authorizedKeysMap[keyID]; exists {
+			return nil, fmt.Errorf("duplicate authorized key in %s", path)
+		}
+		authorizedKeysMap[keyID] = user
 		authorizedKeysBytes = rest
 	}
 	return authorizedKeysMap, nil

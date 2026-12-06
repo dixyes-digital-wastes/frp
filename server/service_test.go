@@ -136,7 +136,7 @@ func TestServiceAcceptConnectionTracksClientHelloPresence(t *testing.T) {
 				clientErrCh <- msg.NewV2ReadWriterWithConn(wireConn).WriteMsg(&msg.NewWorkConn{RunID: "shared-run"})
 			}()
 
-			acceptedConn, err := (&Service{}).acceptConnection(t.Context(), serverConn)
+			acceptedConn, err := (&Service{}).acceptConnection(t.Context(), serverConn, false)
 			require.NoError(t, err)
 			require.NoError(t, <-clientErrCh)
 			require.Equal(t, tc.clientHelloPresent, acceptedConn.clientHelloPresent)

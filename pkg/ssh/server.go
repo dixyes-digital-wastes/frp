@@ -18,10 +18,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	libio "github.com/fatedier/golib/io"
@@ -107,6 +109,10 @@ func (s *TunnelServer) Run() error {
 	}
 
 	s.sshConn = sshConn
+	defer s.closeDoneChOnce.Do(func() {
+		_ = sshConn.Close()
+		close(s.doneCh)
+	})
 
 	addr, extraPayload, err := s.waitForwardAddrAndExtraPayload(channels, requests, 3*time.Second)
 	if err != nil {
@@ -223,32 +229,49 @@ func (s *TunnelServer) waitForwardAddrAndExtraPayload(
 	// get forward address
 	go func() {
 		addrGot := false
+		reqCount := 0
 		for req := range requests {
+			reqCount++
+			if reqCount > 256 {
+				if req.WantReply {
+					_ = req.Reply(false, nil)
+				}
+				continue
+			}
+			okReply := true
 			if req.Type == RequestTypeForward && !addrGot {
 				payload := tcpipForward{}
 				if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
-					return
+					okReply = false
+				} else {
+					addrGot = true
+					addrCh <- &payload
 				}
-				addrGot = true
-				addrCh <- &payload
 			}
 			if req.WantReply {
-				_ = req.Reply(true, nil)
+				_ = req.Reply(okReply, nil)
 			}
 		}
 	}()
 
 	// get extra payload
 	go func() {
-		count := 0
+		var activeChannels atomic.Int64
 		for newChannel := range channels {
-			if s.maxChannelsPerConn > 0 && count >= s.maxChannelsPerConn {
+			if newChannel.ChannelType() != "session" {
+				_ = newChannel.Reject(ssh.UnknownChannelType, "only session channels are supported")
+				continue
+			}
+			if s.maxChannelsPerConn > 0 && activeChannels.Load() >= int64(s.maxChannelsPerConn) {
 				_ = newChannel.Reject(ssh.Prohibited, "too many channels")
 				continue
 			}
-			count++
+			activeChannels.Add(1)
 			// extraPayload will send to extraPayloadCh
-			go s.handleNewChannel(newChannel, extraPayloadCh)
+			go func(nc ssh.NewChannel) {
+				defer activeChannels.Add(-1)
+				s.handleNewChannel(nc, extraPayloadCh)
+			}(newChannel)
 		}
 	}()
 
@@ -284,6 +307,9 @@ func (s *TunnelServer) parseClientAndProxyConfigurer(_ *tcpipForward, extraPaylo
 	}
 	cmd.SetGlobalNormalizationFunc(config.WordSepNormalizeFunc)
 
+	if len(extraPayload) > 4096 {
+		return nil, nil, helpMessage, fmt.Errorf("extra payload is too long")
+	}
 	args := strings.Split(extraPayload, " ")
 	if len(args) < 1 {
 		return nil, nil, helpMessage, fmt.Errorf("invalid extra payload")
@@ -325,18 +351,34 @@ func (s *TunnelServer) handleNewChannel(channel ssh.NewChannel, extraPayloadCh c
 	if err != nil {
 		return
 	}
+	defer ch.Close()
+
 	s.firstChannelMu.Lock()
 	if s.firstChannel == nil {
 		s.firstChannel = ch
 	}
 	s.firstChannelMu.Unlock()
 	go s.keepAlive(ch)
+	go func() {
+		_, _ = io.Copy(io.Discard, ch)
+	}()
 
+	reqCount := 0
 	for req := range reqs {
+		reqCount++
+		if reqCount > 64 {
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+			continue
+		}
 		if req.WantReply {
 			_ = req.Reply(true, nil)
 		}
 		if req.Type != "exec" {
+			continue
+		}
+		if len(req.Payload) > 4096+16 {
 			continue
 		}
 		extraPayload, ok := parseExecPayload(req.Payload)

@@ -55,3 +55,20 @@ func TestLoadAuthorizedKeysRejectsOptions(t *testing.T) {
 	_, err := loadAuthorizedKeysFromFile(path)
 	require.ErrorContains(t, err, "options are not supported")
 }
+
+func TestLoadAuthorizedKeysAllowsCommentsAndBlankLinesAndRejectsDottedUsers(t *testing.T) {
+	key1 := testAuthorizedKeyLine(t)
+	content := "# header comment\n\n" + key1 + " alice\n# trailing comment\n\n"
+	path := filepath.Join(t.TempDir(), "authorized_keys")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+	keys, err := loadAuthorizedKeysFromFile(path)
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+
+	dottedPath := writeAuthorizedKeysFile(t, testAuthorizedKeyLine(t)+" alice@host.local")
+	_, err = loadAuthorizedKeysFromFile(dottedPath)
+	require.ErrorContains(t, err, "must not contain '.'")
+
+	require.Equal(t, "a\\nb\\rc\\x1b[31m", sanitizeLogText("a\nb\rc\x1b[31m"))
+}
