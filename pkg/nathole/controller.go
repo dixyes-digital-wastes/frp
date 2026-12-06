@@ -123,6 +123,9 @@ func (c *Controller) CleanWorker(ctx context.Context) {
 }
 
 func (c *Controller) ListenClient(name string, sk string, allowUsers []string) (chan string, error) {
+	if sk == "" {
+		return nil, fmt.Errorf("xtcp secret key for [%s] is empty", name)
+	}
 	cfg := &ClientCfg{
 		name:       name,
 		sk:         sk,
