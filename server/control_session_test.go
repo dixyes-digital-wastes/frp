@@ -74,11 +74,12 @@ func TestControlConcurrentReplacementClosesLosingSessions(t *testing.T) {
 			r := result{client: client, server: server, conn: clientConn}
 			select {
 			case <-start:
+				timestamp := time.Now().Unix()
 				r.ctl, r.err = svr.RegisterControl(serverConn, &msg.Login{
 					RunID:        "shared-run",
 					ClientID:     "client",
-					Timestamp:    1,
-					PrivilegeKey: util.GetAuthKey("", 1),
+					Timestamp:    timestamp,
+					PrivilegeKey: util.GetAuthKey("", timestamp),
 				}, false, wire.ProtocolV1, "", server)
 				if r.err == nil {
 					r.err = svr.completeControlLogin(r.ctl, func() error { return nil })
@@ -170,11 +171,12 @@ func newYamuxTestSession(t *testing.T) (*fmux.Session, *fmux.Session, *msg.Conn,
 func newYamuxTestControl(t *testing.T, svr *Service) (*Control, *fmux.Session, *fmux.Session, *msg.Conn) {
 	t.Helper()
 	client, server, clientConn, serverConn := newYamuxTestSession(t)
+	timestamp := time.Now().Unix()
 	ctl, err := svr.RegisterControl(serverConn, &msg.Login{
 		RunID:        "shared-run",
 		ClientID:     "client",
-		Timestamp:    1,
-		PrivilegeKey: util.GetAuthKey("", 1),
+		Timestamp:    timestamp,
+		PrivilegeKey: util.GetAuthKey("", timestamp),
 	}, false, wire.ProtocolV1, "", server)
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -183,4 +185,19 @@ func newYamuxTestControl(t *testing.T, svr *Service) (*Control, *fmux.Session, *
 	})
 	require.NoError(t, svr.completeControlLogin(ctl, func() error { return nil }))
 	return ctl, client, server, clientConn
+}
+
+func TestControlRejectsCrossClientRunIDReplacement(t *testing.T) {
+	svr := newControlTestService(t)
+	newYamuxTestControl(t, svr)
+
+	_, server, _, serverConn := newYamuxTestSession(t)
+	timestamp := time.Now().Unix()
+	_, err := svr.RegisterControl(serverConn, &msg.Login{
+		RunID:        "shared-run",
+		ClientID:     "other-client",
+		Timestamp:    timestamp,
+		PrivilegeKey: util.GetAuthKey("", timestamp),
+	}, false, wire.ProtocolV1, "", server)
+	require.ErrorContains(t, err, "another client")
 }

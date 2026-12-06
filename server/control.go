@@ -132,6 +132,15 @@ func (cm *ControlManager) Add(ctl *Control) error {
 			}
 			continue
 		}
+		if old != nil && old.ctl != nil {
+			oldLogin := old.ctl.sessionCtx.LoginMsg
+			newLogin := ctl.sessionCtx.LoginMsg
+			if oldLogin.ClientID != "" && newLogin.ClientID != "" && oldLogin.ClientID != newLogin.ClientID {
+				cm.mu.Unlock()
+				old.runMu.Unlock()
+				return fmt.Errorf("run id is already used by another client")
+			}
+		}
 
 		id := ControlID(nextControlID.Add(1))
 		if err := ctl.admit(cm, id); err != nil {
