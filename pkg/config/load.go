@@ -308,6 +308,9 @@ func LoadServerConfig(path string, strict bool) (*v1.ServerConfig, bool, error) 
 			return nil, true, err
 		}
 		svrCfg = legacy.Convert_ServerCommonConf_To_v1(&legacyCfg)
+		if legacyCfg.AllowPortsStr != "" && len(svrCfg.AllowPorts) == 0 {
+			return nil, true, fmt.Errorf("invalid legacy allow_ports %q", legacyCfg.AllowPortsStr)
+		}
 		isLegacyFormat = true
 	} else {
 		svrCfg = &v1.ServerConfig{}

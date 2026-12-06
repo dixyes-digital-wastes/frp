@@ -115,6 +115,17 @@ func TestLoadServerConfigStrictMode(t *testing.T) {
 	}
 }
 
+func TestLoadServerConfigLegacyInvalidAllowPorts(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "frps.ini")
+	content := "[common]\nbind_port = 7000\nallow_ports = 2000-3000,\n"
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+	_, isLegacy, err := LoadServerConfig(path, false)
+	require.True(t, isLegacy)
+	require.ErrorContains(t, err, "invalid legacy allow_ports")
+}
+
 func TestRenderWithTemplate(t *testing.T) {
 	tests := []struct {
 		name    string
