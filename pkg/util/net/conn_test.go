@@ -122,3 +122,14 @@ func TestDeriveAEADControlKeysUsesDistinctDirections(t *testing.T) {
 	}, clientToServerKey)
 	require.NotEqual(t, clientToServerKey, serverToClientKey)
 }
+
+func TestNewAEADCryptoReadWriterRejectsEmptyKey(t *testing.T) {
+	_, err := NewAEADCryptoReadWriter(
+		bytes.NewBuffer(nil),
+		nil,
+		AEADCryptoRoleClient,
+		wire.AEADAlgorithmXChaCha20Poly1305,
+		bytes.Repeat([]byte{0x44}, 32),
+	)
+	require.ErrorContains(t, err, "empty")
+}

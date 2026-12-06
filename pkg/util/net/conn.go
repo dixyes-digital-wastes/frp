@@ -282,6 +282,9 @@ func NewAEADCryptoReadWriter(
 	algorithm string,
 	transcriptHash []byte,
 ) (io.ReadWriter, error) {
+	if len(key) == 0 {
+		return nil, errors.New("AEAD key is empty")
+	}
 	clientToServerKey, serverToClientKey, err := deriveAEADControlKeys(key, algorithm, transcriptHash)
 	if err != nil {
 		return nil, err
