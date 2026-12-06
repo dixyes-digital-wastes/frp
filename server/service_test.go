@@ -752,14 +752,14 @@ func TestServiceVisitorRoutingExcludesPendingUser(t *testing.T) {
 
 	controlConn := newDeadlineReadConn()
 	controlMsgConn := msg.NewConn(controlConn, msg.NewV1ReadWriter(controlConn))
+	ts := time.Now().Unix()
 	ctl, err := svr.RegisterControl(controlMsgConn, &msg.Login{
-		RunID:    "visitor-run",
-		User:     "pending-user",
-		ClientID: "visitor-client",
-		ClientSpec: msg.ClientSpec{
-			AlwaysAuthPass: true,
-		},
-	}, true, wire.ProtocolV1, "", nil)
+		RunID:        "visitor-run",
+		User:         "pending-user",
+		ClientID:     "visitor-client",
+		Timestamp:    ts,
+		PrivilegeKey: util.GetAuthKey("", ts),
+	}, false, wire.ProtocolV1, "", nil)
 	require.NoError(t, err)
 
 	timestamp := time.Now().Unix()
@@ -796,14 +796,14 @@ func TestServiceVisitorRoutingCarriesControlPacketCodec(t *testing.T) {
 
 	controlConn := newDeadlineReadConn()
 	controlMsgConn := msg.NewConn(controlConn, msg.NewV2ReadWriter(controlConn))
+	ts := time.Now().Unix()
 	ctl, err := svr.RegisterControl(controlMsgConn, &msg.Login{
-		RunID:    "visitor-binary-run",
-		User:     "visitor-user",
-		ClientID: "visitor-client",
-		ClientSpec: msg.ClientSpec{
-			AlwaysAuthPass: true,
-		},
-	}, true, wire.ProtocolV2, wire.UDPPacketCodecBinary, nil)
+		RunID:        "visitor-binary-run",
+		User:         "visitor-user",
+		ClientID:     "visitor-client",
+		Timestamp:    ts,
+		PrivilegeKey: util.GetAuthKey("", ts),
+	}, false, wire.ProtocolV2, wire.UDPPacketCodecBinary, nil)
 	require.NoError(t, err)
 
 	timestamp := time.Now().Unix()
@@ -840,9 +840,9 @@ func TestServiceVisitorRoutingCarriesControlPacketCodec(t *testing.T) {
 	waitForControlDone(t, ctl)
 }
 
-func TestServiceVisitorRoutingLegacyFallsBackToJSONPacketCodec(t *testing.T) {
+func TestServiceVisitorRoutingRejectsEmptyRunIDAndForeignSession(t *testing.T) {
 	svr := newControlTestService(t)
-	listener, err := svr.rc.VisitorManager.Listen("visitor", "secret", []string{""})
+	listener, err := svr.rc.VisitorManager.Listen("visitor", "secret", []string{"", "*"})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = listener.Close() })
 
@@ -853,14 +853,24 @@ func TestServiceVisitorRoutingLegacyFallsBackToJSONPacketCodec(t *testing.T) {
 		SignKey:   util.GetAuthKey("secret", timestamp),
 	}
 	visitorConn := newCountingCloseConn()
-	require.NoError(t, svr.RegisterVisitorConn(visitorConn, visitorMsg, wire.ProtocolV2))
+	err = svr.RegisterVisitorConn(visitorConn, visitorMsg, wire.ProtocolV2)
+	require.ErrorContains(t, err, "run id is required")
+
+	ctl, _, ownSession, _ := newYamuxTestControl(t, svr)
+	t.Cleanup(func() {
+		_ = ctl.Close()
+		waitForControlDone(t, ctl)
+	})
+	_, foreignSession, _, _ := newYamuxTestSession(t)
+	visitorMsg.RunID = ctl.runID
+
+	err = svr.registerVisitorConn(visitorConn, visitorMsg, wire.ProtocolV1, false, foreignSession, false, nil)
+	require.ErrorContains(t, err, "no client control found")
+
+	require.NoError(t, svr.registerVisitorConn(visitorConn, visitorMsg, wire.ProtocolV1, false, ownSession, false, nil))
 	accepted, err := listener.Accept()
 	require.NoError(t, err)
-	metadata, ok := accepted.(interface{ UDPPacketCodec() string })
-	require.True(t, ok)
-	require.Empty(t, metadata.UDPPacketCodec())
 	require.NoError(t, accepted.Close())
-	require.Equal(t, int64(1), visitorConn.closeCount.Load())
 }
 
 func newControlTestService(t *testing.T) *Service {

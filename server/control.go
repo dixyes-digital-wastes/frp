@@ -309,6 +309,25 @@ func (cm *ControlManager) admitVisitorByRunID(runID string, admit func(user, wir
 	return true, admit(ctl.sessionCtx.LoginMsg.User, ctl.sessionCtx.WireProtocol, ctl.sessionCtx.UDPPacketCodec)
 }
 
+func (cm *ControlManager) lookupVisitorControl(runID string, session io.Closer, internal bool) (user, wireProtocol, udpPacketCodec string, ok bool) {
+	entry, found := cm.lockCurrentRun(runID, false)
+	if !found {
+		return "", "", "", false
+	}
+	defer entry.runMu.Unlock()
+	ctl := entry.ctl
+
+	ctl.lifecycleMu.Lock()
+	defer ctl.lifecycleMu.Unlock()
+	if ctl.state != controlStateRunning {
+		return "", "", "", false
+	}
+	if ctl.sessionCtx.Internal != internal || session != ctl.sessionCtx.Session {
+		return "", "", "", false
+	}
+	return ctl.sessionCtx.LoginMsg.User, ctl.sessionCtx.WireProtocol, ctl.sessionCtx.UDPPacketCodec, true
+}
+
 // RegisterWorkConn transfers conn to ctl only if ctl is still the current
 // running generation. On error, ownership remains with the caller.
 func (cm *ControlManager) RegisterWorkConn(ctl *Control, conn *proxy.WorkConn) error {

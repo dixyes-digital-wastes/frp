@@ -72,48 +72,68 @@ func (vm *Manager) NewConn(name string, conn net.Conn, timestamp int64, signKey 
 	useEncryption bool, useCompression bool, visitorUser string,
 	wireProtocol string, udpPacketCodecs ...string,
 ) (err error) {
+	return vm.NewConnWithCallback(name, conn, timestamp, signKey, useEncryption, useCompression, visitorUser, wireProtocol, nil, udpPacketCodecs...)
+}
+
+func (vm *Manager) NewConnWithCallback(name string, conn net.Conn, timestamp int64, signKey string,
+	useEncryption bool, useCompression bool, visitorUser string,
+	wireProtocol string, beforePut func() error, udpPacketCodecs ...string,
+) (err error) {
 	udpPacketCodec := ""
 	if len(udpPacketCodecs) > 0 {
 		udpPacketCodec = udpPacketCodecs[0]
 	}
-	vm.mu.RLock()
-	defer vm.mu.RUnlock()
 
-	if l, ok := vm.listeners[name]; ok {
-		if err := auth.VerifyAuthTimestamp(timestamp); err != nil {
+	vm.mu.RLock()
+	l, ok := vm.listeners[name]
+	if !ok {
+		vm.mu.RUnlock()
+		return fmt.Errorf("custom listener for [%s] doesn't exist", name)
+	}
+	sk := l.sk
+	allowUsers := l.allowUsers
+	internalListener := l.l
+	vm.mu.RUnlock()
+
+	if err := auth.VerifyAuthTimestamp(timestamp); err != nil {
+		return err
+	}
+	if !util.ConstantTimeEqString(util.GetAuthKey(sk, timestamp), signKey) {
+		return fmt.Errorf("visitor connection of [%s] auth failed", name)
+	}
+	if !slices.Contains(allowUsers, visitorUser) && !slices.Contains(allowUsers, "*") {
+		return fmt.Errorf("visitor connection of [%s] user [%s] not allowed", name, visitorUser)
+	}
+
+	if beforePut != nil {
+		if err := beforePut(); err != nil {
 			return err
 		}
-		if !util.ConstantTimeEqString(util.GetAuthKey(l.sk, timestamp), signKey) {
-			err = fmt.Errorf("visitor connection of [%s] auth failed", name)
-			return
-		}
-
-		if !slices.Contains(l.allowUsers, visitorUser) && !slices.Contains(l.allowUsers, "*") {
-			err = fmt.Errorf("visitor connection of [%s] user [%s] not allowed", name, visitorUser)
-			return
-		}
-
-		var rwc io.ReadWriteCloser = conn
-		if useEncryption {
-			if rwc, err = netpkg.NewWorkConnCryptoReadWriter(rwc, []byte(l.sk), netpkg.AEADCryptoRoleServer); err != nil {
-				err = fmt.Errorf("create encryption connection failed: %v", err)
-				return
-			}
-		}
-		if useCompression {
-			rwc = libio.WithCompression(rwc)
-		}
-		visitorConn := netpkg.WrapReadWriteCloserToConn(rwc, conn)
-		err = l.l.PutConn(&wireProtocolConn{
-			Conn:           visitorConn,
-			wireProtocol:   wireProtocol,
-			udpPacketCodec: udpPacketCodec,
-		})
-	} else {
-		err = fmt.Errorf("custom listener for [%s] doesn't exist", name)
-		return
 	}
-	return
+
+	var rwc io.ReadWriteCloser = conn
+	if useEncryption {
+		if rwc, err = netpkg.NewWorkConnCryptoReadWriter(rwc, []byte(sk), netpkg.AEADCryptoRoleServer); err != nil {
+			return fmt.Errorf("create encryption connection failed: %v", err)
+		}
+	}
+	if useCompression {
+		var recycleFn func()
+		rwc, recycleFn = libio.WithCompressionFromPool(rwc)
+		var closeOnce sync.Once
+		orig := rwc
+		rwc = libio.WrapReadWriteCloser(orig, orig, func() error {
+			err := orig.Close()
+			closeOnce.Do(recycleFn)
+			return err
+		})
+	}
+	visitorConn := netpkg.WrapReadWriteCloserToConn(rwc, conn)
+	return internalListener.PutConn(&wireProtocolConn{
+		Conn:           visitorConn,
+		wireProtocol:   wireProtocol,
+		udpPacketCodec: udpPacketCodec,
+	})
 }
 
 type wireProtocolConn struct {

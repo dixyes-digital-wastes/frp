@@ -681,22 +681,34 @@ func (svr *Service) handleConnectionWithSession(
 			conn.Close()
 		}
 	case *msg.NewVisitorConn:
-		if err = svr.RegisterVisitorConn(conn, m, acceptedConn.wireProtocol); err != nil {
+		respSent := false
+		if err = svr.registerVisitorConn(
+			conn,
+			m,
+			acceptedConn.wireProtocol,
+			acceptedConn.clientHelloPresent,
+			session,
+			internal,
+			func() error {
+				respSent = true
+				return writeWithDeadline(conn, connWriteTimeout, func() error {
+					return acceptedConn.conn.WriteMsg(&msg.NewVisitorConnResp{
+						ProxyName: m.ProxyName,
+						Error:     "",
+					})
+				})
+			},
+		); err != nil {
 			xl.Warnf("register visitor conn error: %v", err)
-			_ = writeWithDeadline(conn, connWriteTimeout, func() error {
-				return acceptedConn.conn.WriteMsg(&msg.NewVisitorConnResp{
-					ProxyName: m.ProxyName,
-					Error:     util.GenerateResponseErrorString("register visitor conn error", err, lo.FromPtr(svr.cfg.DetailedErrorsToClient)),
+			if !respSent {
+				_ = writeWithDeadline(conn, connWriteTimeout, func() error {
+					return acceptedConn.conn.WriteMsg(&msg.NewVisitorConnResp{
+						ProxyName: m.ProxyName,
+						Error:     util.GenerateResponseErrorString("register visitor conn error", err, lo.FromPtr(svr.cfg.DetailedErrorsToClient)),
+					})
 				})
-			})
+			}
 			conn.Close()
-		} else {
-			_ = writeWithDeadline(conn, connWriteTimeout, func() error {
-				return acceptedConn.conn.WriteMsg(&msg.NewVisitorConnResp{
-					ProxyName: m.ProxyName,
-					Error:     "",
-				})
-			})
 		}
 	default:
 		log.Warnf("error message type for the new connection [%s]", conn.RemoteAddr().String())
@@ -1239,29 +1251,41 @@ func (svr *Service) registerWorkConn(
 }
 
 func (svr *Service) RegisterVisitorConn(visitorConn net.Conn, newMsg *msg.NewVisitorConn, wireProtocol string) error {
-	admit := func(visitorUser, visitorWireProtocol, visitorUDPPacketCodec string) error {
-		if visitorWireProtocol == "" {
-			visitorWireProtocol = wireProtocol
-		}
-		return svr.rc.VisitorManager.NewConn(newMsg.ProxyName, visitorConn, newMsg.Timestamp, newMsg.SignKey,
-			newMsg.UseEncryption, newMsg.UseCompression, visitorUser, visitorWireProtocol, visitorUDPPacketCodec)
+	return svr.registerVisitorConn(visitorConn, newMsg, wireProtocol, false, nil, false, nil)
+}
+
+func (svr *Service) registerVisitorConn(
+	visitorConn net.Conn,
+	newMsg *msg.NewVisitorConn,
+	wireProtocol string,
+	clientHelloPresent bool,
+	session io.Closer,
+	internal bool,
+	beforePut func() error,
+) error {
+	if clientHelloPresent {
+		return fmt.Errorf("ClientHello is not allowed on visitor connections")
 	}
-	// TODO(deprecation): Compatible with old versions, can be without runID, user is empty. In later versions, it will be mandatory to include runID.
-	// If runID is required, it is not compatible with versions prior to v0.50.0.
-	if newMsg.RunID != "" {
-		admitted, err := svr.ctlManager.admitVisitorByRunID(newMsg.RunID, func(visitorUser, controlWireProtocol, controlUDPPacketCodec string) error {
-			if wireProtocol != controlWireProtocol {
-				return fmt.Errorf("visitor connection wire protocol mismatch: got %s want %s", wireProtocol, controlWireProtocol)
-			}
-			return admit(visitorUser, controlWireProtocol, controlUDPPacketCodec)
-		})
-		if err != nil {
-			return err
-		}
-		if !admitted {
-			return fmt.Errorf("no client control found for run id [%s]", newMsg.RunID)
-		}
-		return nil
+	if newMsg.RunID == "" {
+		return fmt.Errorf("run id is required for visitor connections")
 	}
-	return admit("", wireProtocol, "")
+	visitorUser, controlWireProtocol, controlUDPPacketCodec, ok := svr.ctlManager.lookupVisitorControl(newMsg.RunID, session, internal)
+	if !ok {
+		return fmt.Errorf("no client control found for run id [%s]", newMsg.RunID)
+	}
+	if wireProtocol != controlWireProtocol {
+		return fmt.Errorf("visitor connection wire protocol mismatch: got %s want %s", wireProtocol, controlWireProtocol)
+	}
+	return svr.rc.VisitorManager.NewConnWithCallback(
+		newMsg.ProxyName,
+		visitorConn,
+		newMsg.Timestamp,
+		newMsg.SignKey,
+		newMsg.UseEncryption,
+		newMsg.UseCompression,
+		visitorUser,
+		controlWireProtocol,
+		beforePut,
+		controlUDPPacketCodec,
+	)
 }

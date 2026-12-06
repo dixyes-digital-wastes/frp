@@ -45,15 +45,20 @@ func (l *InternalListener) Accept() (net.Conn, error) {
 }
 
 func (l *InternalListener) PutConn(conn net.Conn) error {
+	var queueFull bool
 	err := errors.PanicToError(func() {
 		select {
 		case l.acceptCh <- conn:
 		default:
+			queueFull = true
 			conn.Close()
 		}
 	})
 	if err != nil {
 		return fmt.Errorf("put conn error: listener is closed")
+	}
+	if queueFull {
+		return fmt.Errorf("put conn error: listener queue is full")
 	}
 	return nil
 }
