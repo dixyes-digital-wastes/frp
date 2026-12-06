@@ -28,6 +28,12 @@ func validateProxyBaseConfigForClient(c *v1.ProxyBaseConfig) error {
 	if c.Name == "" {
 		return errors.New("name should not be empty")
 	}
+	if strings.Contains(c.Name, ".") {
+		return errors.New("name must not contain '.'")
+	}
+	if c.LoadBalancer.Group != "" && c.LoadBalancer.GroupKey == "" {
+		return errors.New("groupKey should not be empty when group is set")
+	}
 
 	if err := ValidateAnnotations(c.Annotations); err != nil {
 		return err
@@ -64,6 +70,12 @@ func validateProxyBaseConfigForClient(c *v1.ProxyBaseConfig) error {
 }
 
 func validateProxyBaseConfigForServer(c *v1.ProxyBaseConfig) error {
+	if strings.Contains(c.Name, ".") {
+		return errors.New("name must not contain '.'")
+	}
+	if c.LoadBalancer.Group != "" && c.LoadBalancer.GroupKey == "" {
+		return errors.New("groupKey should not be empty when group is set")
+	}
 	if err := ValidateAnnotations(c.Annotations); err != nil {
 		return err
 	}

@@ -30,3 +30,23 @@ func TestDisableRemotePortMappingKeepsSTCP(t *testing.T) {
 		t.Fatalf("stcp proxy was rejected: %v", err)
 	}
 }
+
+func TestValidateProxyNameRejectsDot(t *testing.T) {
+	cfg := &v1.ProxyBaseConfig{Name: "bad.name"}
+	if err := validateProxyBaseConfigForServer(cfg); err == nil {
+		t.Fatal("proxy name containing a dot was accepted")
+	}
+}
+
+func TestValidateProxyGroupRequiresKey(t *testing.T) {
+	cfg := &v1.ProxyBaseConfig{Name: "proxy"}
+	cfg.LoadBalancer.Group = "group"
+	if err := validateProxyBaseConfigForServer(cfg); err == nil {
+		t.Fatal("group without group key was accepted")
+	}
+
+	cfg.LoadBalancer.GroupKey = "key"
+	if err := validateProxyBaseConfigForServer(cfg); err != nil {
+		t.Fatalf("group with key was rejected: %v", err)
+	}
+}
