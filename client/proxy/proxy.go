@@ -143,7 +143,7 @@ func (pxy *BaseProxy) wrapWorkConn(conn net.Conn, encKey []byte) (io.ReadWriteCl
 	}
 	if pxy.baseCfg.Transport.UseEncryption {
 		var err error
-		rwc, err = libio.WithEncryption(rwc, encKey)
+		rwc, err = netpkg.NewWorkConnCryptoReadWriter(rwc, encKey, netpkg.AEADCryptoRoleClient)
 		if err != nil {
 			conn.Close()
 			return nil, nil, fmt.Errorf("create encryption stream error: %w", err)

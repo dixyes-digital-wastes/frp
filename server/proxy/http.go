@@ -127,7 +127,7 @@ func (pxy *HTTPProxy) GetRealConn(remoteAddr string) (workConn net.Conn, err err
 
 	var rwc io.ReadWriteCloser = tmpConn
 	if pxy.cfg.Transport.UseEncryption {
-		rwc, err = libio.WithEncryption(rwc, pxy.encryptionKey)
+		rwc, err = netpkg.NewWorkConnCryptoReadWriter(rwc, pxy.encryptionKey, netpkg.AEADCryptoRoleServer)
 		if err != nil {
 			xl.Errorf("create encryption stream error: %v", err)
 			tmpConn.Close()

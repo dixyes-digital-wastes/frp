@@ -295,7 +295,7 @@ func (pxy *BaseProxy) handleUserTCPConnection(userConn net.Conn) {
 	xl.Tracef("handler user tcp connection, use_encryption: %t, use_compression: %t",
 		cfg.Transport.UseEncryption, cfg.Transport.UseCompression)
 	if cfg.Transport.UseEncryption {
-		local, err = libio.WithEncryption(local, pxy.encryptionKey)
+		local, err = netpkg.NewWorkConnCryptoReadWriter(local, pxy.encryptionKey, netpkg.AEADCryptoRoleServer)
 		if err != nil {
 			xl.Errorf("create encryption stream error: %v", err)
 			return

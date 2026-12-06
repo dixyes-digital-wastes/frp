@@ -27,6 +27,7 @@ import (
 	libcrypto "github.com/fatedier/golib/crypto"
 	quic "github.com/quic-go/quic-go"
 
+	"github.com/fatedier/frp/pkg/proto/wire"
 	"github.com/fatedier/frp/pkg/util/xlog"
 )
 
@@ -258,6 +259,32 @@ func NewCryptoReadWriter(rw io.ReadWriter, key []byte) (io.ReadWriter, error) {
 }
 
 type AEADCryptoRole int
+
+type aeadReadWriteCloser struct {
+	io.ReadWriter
+	closer io.Closer
+}
+
+func (c *aeadReadWriteCloser) Close() error {
+	return c.closer.Close()
+}
+
+// NewWorkConnCryptoReadWriter encrypts a work connection with the v2 AEAD
+// framing. Both peers use the same fixed transcript and opposite roles.
+func NewWorkConnCryptoReadWriter(rw io.ReadWriteCloser, key []byte, role AEADCryptoRole) (io.ReadWriteCloser, error) {
+	transcript := sha256.Sum256([]byte("frp-work-conn-v1"))
+	cryptoRW, err := NewAEADCryptoReadWriter(
+		rw,
+		key,
+		role,
+		wire.AEADAlgorithmXChaCha20Poly1305,
+		transcript[:],
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &aeadReadWriteCloser{ReadWriter: cryptoRW, closer: rw}, nil
+}
 
 const (
 	AEADCryptoRoleClient AEADCryptoRole = iota + 1

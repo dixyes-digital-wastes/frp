@@ -204,7 +204,7 @@ func wrapVisitorConn(conn io.ReadWriteCloser, cfg *v1.VisitorBaseConfig) (io.Rea
 	rwc := conn
 	if cfg.Transport.UseEncryption {
 		var err error
-		rwc, err = libio.WithEncryption(rwc, []byte(cfg.SecretKey))
+		rwc, err = netpkg.NewWorkConnCryptoReadWriter(rwc, []byte(cfg.SecretKey), netpkg.AEADCryptoRoleClient)
 		if err != nil {
 			return nil, func() {}, fmt.Errorf("create encryption stream error: %v", err)
 		}
