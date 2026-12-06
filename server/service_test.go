@@ -467,7 +467,16 @@ func TestServiceVisitorAdmissionSerializesReplacement(t *testing.T) {
 		} else {
 			gateAvailable <- false
 		}
-		ctl, _, registerErr := registerLifecycleTestControl(svr)
+		conn := newDeadlineReadConn()
+		msgConn := msg.NewConn(conn, msg.NewReadWriter(conn, wire.ProtocolV1))
+		ts := time.Now().Unix()
+		ctl, registerErr := svr.RegisterControl(msgConn, &msg.Login{
+			RunID:        "shared-run",
+			User:         "old-user",
+			ClientID:     "client",
+			Timestamp:    ts,
+			PrivilegeKey: util.GetAuthKey("", ts),
+		}, false, wire.ProtocolV1, "", nil)
 		replacementDone <- registerResult{ctl: ctl, err: registerErr}
 	}()
 	available := waitForResult(t, gateAvailable, "visitor replacement gate probe")

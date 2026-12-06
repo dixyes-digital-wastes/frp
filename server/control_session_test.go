@@ -191,13 +191,26 @@ func TestControlRejectsCrossClientRunIDReplacement(t *testing.T) {
 	svr := newControlTestService(t)
 	newYamuxTestControl(t, svr)
 
-	_, server, _, serverConn := newYamuxTestSession(t)
-	timestamp := time.Now().Unix()
-	_, err := svr.RegisterControl(serverConn, &msg.Login{
-		RunID:        "shared-run",
-		ClientID:     "other-client",
-		Timestamp:    timestamp,
-		PrivilegeKey: util.GetAuthKey("", timestamp),
-	}, false, wire.ProtocolV1, "", server)
-	require.ErrorContains(t, err, "another client")
+	for _, tc := range []struct {
+		name     string
+		user     string
+		clientID string
+	}{
+		{name: "different clientID", clientID: "other-client"},
+		{name: "empty clientID", clientID: ""},
+		{name: "different user", user: "bob", clientID: "client"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, server, _, serverConn := newYamuxTestSession(t)
+			timestamp := time.Now().Unix()
+			_, err := svr.RegisterControl(serverConn, &msg.Login{
+				RunID:        "shared-run",
+				User:         tc.user,
+				ClientID:     tc.clientID,
+				Timestamp:    timestamp,
+				PrivilegeKey: util.GetAuthKey("", timestamp),
+			}, false, wire.ProtocolV1, "", server)
+			require.ErrorContains(t, err, "another client")
+		})
+	}
 }

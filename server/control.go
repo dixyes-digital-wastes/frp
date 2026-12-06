@@ -136,7 +136,7 @@ func (cm *ControlManager) Add(ctl *Control) error {
 		if old != nil && old.ctl != nil {
 			oldLogin := old.ctl.sessionCtx.LoginMsg
 			newLogin := ctl.sessionCtx.LoginMsg
-			if oldLogin.ClientID != "" && newLogin.ClientID != "" && oldLogin.ClientID != newLogin.ClientID {
+			if oldLogin.User != newLogin.User || oldLogin.ClientID != newLogin.ClientID {
 				cm.mu.Unlock()
 				old.runMu.Unlock()
 				return fmt.Errorf("run id is already used by another client")
@@ -188,42 +188,63 @@ func (cm *ControlManager) Activate(ctl *Control) (bool, error) {
 	if !ok {
 		return false, nil
 	}
-	defer entry.runMu.Unlock()
-	cm.mu.Lock()
-	defer cm.mu.Unlock()
 
-	if cm.closed || cm.ctlsByRunID[ctl.runID] != entry || entry.ctl != ctl || entry.id != ctl.controlID {
-		return false, nil
-	}
+	var replacedCtl *Control
+	activate := func() (bool, error) {
+		defer entry.runMu.Unlock()
+		cm.mu.Lock()
+		defer cm.mu.Unlock()
 
-	ctl.lifecycleMu.Lock()
-	defer ctl.lifecycleMu.Unlock()
-	if ctl.state != controlStatePending {
-		return false, nil
-	}
-	if ctl.activated {
+		if cm.closed || cm.ctlsByRunID[ctl.runID] != entry || entry.ctl != ctl || entry.id != ctl.controlID {
+			return false, nil
+		}
+
+		ctl.lifecycleMu.Lock()
+		defer ctl.lifecycleMu.Unlock()
+		if ctl.state != controlStatePending {
+			return false, nil
+		}
+		if ctl.activated {
+			return true, nil
+		}
+
+		loginMsg := ctl.sessionCtx.LoginMsg
+		remoteAddr := ctl.sessionCtx.Conn.RemoteAddr().String()
+		if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
+			remoteAddr = host
+		}
+		_, replacedRunID, conflict := cm.registry.RegisterWithControlIDReplacing(
+			loginMsg.User,
+			loginMsg.ClientID,
+			ctl.runID,
+			loginMsg.Hostname,
+			loginMsg.Version,
+			remoteAddr,
+			ctl.sessionCtx.WireProtocol,
+			uint64(entry.id),
+		)
+		if conflict {
+			return false, fmt.Errorf("client registry capacity reached")
+		}
+		entry.registryOnline = true
+		entry.registryControlID = entry.id
+		ctl.activated = true
+
+		if replacedRunID != "" && replacedRunID != ctl.runID {
+			if oldEntry, ok := cm.ctlsByRunID[replacedRunID]; ok && oldEntry.ctl != nil && oldEntry.ctl != ctl {
+				replacedCtl = oldEntry.ctl
+				delete(cm.ctlsByRunID, replacedRunID)
+			}
+		}
 		return true, nil
 	}
 
-	loginMsg := ctl.sessionCtx.LoginMsg
-	remoteAddr := ctl.sessionCtx.Conn.RemoteAddr().String()
-	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
-		remoteAddr = host
+	activated, err := activate()
+	if replacedCtl != nil {
+		replacedCtl.markReplaced()
+		replacedCtl.Replaced(ctl)
 	}
-	cm.registry.RegisterWithControlID(
-		loginMsg.User,
-		loginMsg.ClientID,
-		ctl.runID,
-		loginMsg.Hostname,
-		loginMsg.Version,
-		remoteAddr,
-		ctl.sessionCtx.WireProtocol,
-		uint64(entry.id),
-	)
-	entry.registryOnline = true
-	entry.registryControlID = entry.id
-	ctl.activated = true
-	return true, nil
+	return activated, err
 }
 
 // completeLogin reserves ctl's current ownership with its run gate while the

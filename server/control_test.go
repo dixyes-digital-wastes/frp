@@ -298,7 +298,8 @@ func TestControlManagerPreservesClientIDConflict(t *testing.T) {
 	require.True(t, ok)
 	require.False(t, info.Online)
 	require.Empty(t, info.RunID)
-	require.Same(t, first, currentControlForTest(manager, "run-one"))
+	require.Nil(t, currentControlForTest(manager, "run-one"))
+	waitForControlDone(t, first)
 }
 
 func TestControlManagerFailedLoginWriteReleasesRunWithoutStarting(t *testing.T) {

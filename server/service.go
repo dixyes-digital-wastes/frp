@@ -1131,6 +1131,9 @@ func (svr *Service) registerControlWithAuth(
 	if strings.Contains(loginMsg.User, ".") {
 		return nil, fmt.Errorf("invalid user: must not contain '.'")
 	}
+	if strings.Contains(loginMsg.ClientID, ".") || len(loginMsg.ClientID) > 128 {
+		return nil, fmt.Errorf("invalid client id")
+	}
 
 	ctx := netpkg.NewContextFromConn(ctlConn)
 	xl := xlog.FromContextSafe(ctx)

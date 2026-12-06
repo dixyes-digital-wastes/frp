@@ -77,8 +77,16 @@ func (cr *ClientRegistry) RegisterWithControlID(
 	user, rawClientID, runID, hostname, version, remoteAddr, wireProtocol string,
 	controlID uint64,
 ) (key string, conflict bool) {
+	key, _, conflict = cr.RegisterWithControlIDReplacing(user, rawClientID, runID, hostname, version, remoteAddr, wireProtocol, controlID)
+	return key, conflict
+}
+
+func (cr *ClientRegistry) RegisterWithControlIDReplacing(
+	user, rawClientID, runID, hostname, version, remoteAddr, wireProtocol string,
+	controlID uint64,
+) (key string, replacedRunID string, conflict bool) {
 	if runID == "" {
-		return "", false
+		return "", "", false
 	}
 
 	effectiveID := rawClientID
@@ -92,6 +100,12 @@ func (cr *ClientRegistry) RegisterWithControlID(
 	defer cr.mu.Unlock()
 
 	info, exists := cr.clients[key]
+	if !exists && len(cr.clients) >= maxRegistryEntries {
+		if !cr.evictOneOfflineLocked() {
+			return "", "", true
+		}
+	}
+
 	if previousKey, ok := cr.runIndex[runID]; ok && previousKey != key {
 		if previous, ok := cr.clients[previousKey]; ok && previous.RunID == runID {
 			if previous.RawClientID == "" {
@@ -103,9 +117,6 @@ func (cr *ClientRegistry) RegisterWithControlID(
 		delete(cr.runIndex, runID)
 	}
 
-	if !exists && len(cr.clients) >= maxRegistryEntries {
-		cr.evictOneLocked()
-	}
 	if !exists {
 		info = &ClientInfo{
 			Key:              key,
@@ -114,6 +125,9 @@ func (cr *ClientRegistry) RegisterWithControlID(
 		}
 		cr.clients[key] = info
 	} else if info.RunID != "" {
+		if info.Online && info.RunID != runID {
+			replacedRunID = info.RunID
+		}
 		delete(cr.runIndex, info.RunID)
 	}
 
@@ -132,12 +146,12 @@ func (cr *ClientRegistry) RegisterWithControlID(
 	info.Online = true
 
 	cr.runIndex[runID] = key
-	return key, false
+	return key, replacedRunID, false
 }
 
-// evictOneLocked removes the oldest offline entry, or the oldest entry when
-// every entry is online, to keep the registry bounded.
-func (cr *ClientRegistry) evictOneLocked() {
+// evictOneOfflineLocked removes the oldest offline entry to keep the registry bounded.
+// It returns false when every entry is online so active clients are never hidden.
+func (cr *ClientRegistry) evictOneOfflineLocked() bool {
 	var victimKey string
 	var victimTime time.Time
 	for key, info := range cr.clients {
@@ -150,20 +164,13 @@ func (cr *ClientRegistry) evictOneLocked() {
 		}
 	}
 	if victimKey == "" {
-		for key, info := range cr.clients {
-			if victimKey == "" || info.FirstConnectedAt.Before(victimTime) {
-				victimKey = key
-				victimTime = info.FirstConnectedAt
-			}
-		}
-	}
-	if victimKey == "" {
-		return
+		return false
 	}
 	if info, ok := cr.clients[victimKey]; ok && info.RunID != "" {
 		delete(cr.runIndex, info.RunID)
 	}
 	delete(cr.clients, victimKey)
+	return true
 }
 
 // MarkOfflineByRunID marks the client as offline when the corresponding control disconnects.
