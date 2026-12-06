@@ -162,11 +162,13 @@ func (pxy *UDPProxy) Run() (remoteAddr string, err error) {
 					xl.Infof("sender goroutine for udp work connection closed")
 					return
 				}
+				_ = payloadConn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 				if errRet = payloadConn.WriteMsg(udpMsg); errRet != nil {
 					xl.Infof("sender goroutine for udp work connection closed: %v", errRet)
 					_ = payloadConn.Close()
 					return
 				}
+				_ = payloadConn.SetWriteDeadline(time.Time{})
 				xl.Tracef("send message to udp workConn, len: %d", len(udpMsg.Content))
 				metrics.Server.AddTrafficIn(
 					pxy.GetName(),
@@ -183,24 +185,31 @@ func (pxy *UDPProxy) Run() (remoteAddr string, err error) {
 
 	go func() {
 		// Sleep a while for waiting control send the NewProxyResp to client.
-		time.Sleep(500 * time.Millisecond)
+		select {
+		case <-time.After(500 * time.Millisecond):
+		case _, ok := <-pxy.checkCloseCh:
+			if !ok {
+				return
+			}
+		}
 		for {
+			pxy.mu.Lock()
+			closed := pxy.isClosed
+			pxy.mu.Unlock()
+			if closed {
+				return
+			}
+
 			workConn, err := pxy.GetWorkConnFromPool(nil, nil)
 			if err != nil {
-				time.Sleep(1 * time.Second)
-				// check if proxy is closed
 				select {
+				case <-time.After(1 * time.Second):
 				case _, ok := <-pxy.checkCloseCh:
 					if !ok {
 						return
 					}
-				default:
 				}
 				continue
-			}
-			// close the old workConn and replace it with a new one
-			if pxy.workConn != nil {
-				pxy.workConn.Close()
 			}
 
 			var rwc io.ReadWriteCloser = workConn
@@ -220,15 +229,29 @@ func (pxy *UDPProxy) Run() (remoteAddr string, err error) {
 				rwc = libio.WrapReadWriteCloser(limit.NewReader(rwc, pxy.GetLimiter()), limit.NewWriter(rwc, pxy.GetLimiter()), rwc.Close)
 			}
 
-			pxy.workConn = netpkg.WrapReadWriteCloserToConn(rwc, workConn)
+			wrappedConn := netpkg.WrapReadWriteCloserToConn(rwc, workConn)
 			// Plain UDP payload follows the negotiated wire protocol for message framing.
-			payloadRW, err := msg.NewUDPPacketReadWriter(pxy.workConn, pxy.wireProtocol, pxy.udpPacketCodec)
+			payloadRW, err := msg.NewUDPPacketReadWriter(wrappedConn, pxy.wireProtocol, pxy.udpPacketCodec)
 			if err != nil {
 				xl.Errorf("create UDP packet read writer: %v", err)
-				pxy.workConn.Close()
+				wrappedConn.Close()
 				continue
 			}
-			payloadConn := msg.NewConn(pxy.workConn, payloadRW)
+
+			pxy.mu.Lock()
+			if pxy.isClosed {
+				pxy.mu.Unlock()
+				wrappedConn.Close()
+				return
+			}
+			// close the old workConn and replace it with a new one
+			if pxy.workConn != nil {
+				pxy.workConn.Close()
+			}
+			pxy.workConn = wrappedConn
+			pxy.mu.Unlock()
+
+			payloadConn := msg.NewConn(wrappedConn, payloadRW)
 			ctx, cancel := context.WithCancel(context.Background())
 			go workConnReaderFn(payloadConn)
 			go workConnSenderFn(payloadConn, ctx)
@@ -267,6 +290,6 @@ func (pxy *UDPProxy) Close() {
 		close(pxy.checkCloseCh)
 		close(pxy.readCh)
 		close(pxy.sendCh)
+		pxy.rc.UDPPortManager.Release(pxy.realBindPort)
 	}
-	pxy.rc.UDPPortManager.Release(pxy.realBindPort)
 }

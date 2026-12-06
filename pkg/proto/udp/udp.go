@@ -40,12 +40,84 @@ func GetContent(m *msg.UDPPacket) (buf []byte, err error) {
 	return m.Content, nil
 }
 
+const (
+	maxUDPForwardPeers = 4096
+	udpForwardPeerTTL  = 60 * time.Second
+)
+
 func ForwardUserConn(udpConn *net.UDPConn, readCh <-chan *msg.UDPPacket, sendCh chan<- *msg.UDPPacket, bufSize int) {
+	var (
+		peersMu sync.Mutex
+		peers   = make(map[string]time.Time)
+	)
+	recordPeer := func(addr *net.UDPAddr, now time.Time) {
+		if addr == nil {
+			return
+		}
+		key := addr.String()
+		peersMu.Lock()
+		defer peersMu.Unlock()
+		if _, ok := peers[key]; ok {
+			peers[key] = now
+			return
+		}
+		if len(peers) >= maxUDPForwardPeers {
+			cutoff := now.Add(-udpForwardPeerTTL)
+			for k, ts := range peers {
+				if ts.Before(cutoff) {
+					delete(peers, k)
+				}
+			}
+			if len(peers) >= maxUDPForwardPeers {
+				var oldestKey string
+				var oldestTime time.Time
+				first := true
+				for k, ts := range peers {
+					if first || ts.Before(oldestTime) {
+						oldestKey = k
+						oldestTime = ts
+						first = false
+					}
+				}
+				if !first {
+					delete(peers, oldestKey)
+				}
+			}
+		}
+		peers[key] = now
+	}
+	isActivePeer := func(addr *net.UDPAddr, now time.Time) bool {
+		if addr == nil {
+			return false
+		}
+		key := addr.String()
+		peersMu.Lock()
+		defer peersMu.Unlock()
+		ts, ok := peers[key]
+		if !ok {
+			return false
+		}
+		if now.Sub(ts) > udpForwardPeerTTL {
+			delete(peers, key)
+			return false
+		}
+		return true
+	}
+
 	// read
 	go func() {
 		for udpMsg := range readCh {
+			if udpMsg == nil || udpMsg.RemoteAddr == nil {
+				continue
+			}
 			buf, err := GetContent(udpMsg)
 			if err != nil {
+				continue
+			}
+			if bufSize > 0 && len(buf) > bufSize {
+				continue
+			}
+			if !isActivePeer(udpMsg.RemoteAddr, time.Now()) {
 				continue
 			}
 			_, _ = udpConn.WriteToUDP(buf, udpMsg.RemoteAddr)
@@ -60,6 +132,7 @@ func ForwardUserConn(udpConn *net.UDPConn, readCh <-chan *msg.UDPPacket, sendCh 
 		if err != nil {
 			return
 		}
+		recordPeer(remoteAddr, time.Now())
 		// NewUDPPacket copies buf[:n], so the read buffer can be reused
 		udpMsg := NewUDPPacket(buf[:n], nil, remoteAddr)
 
