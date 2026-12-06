@@ -29,6 +29,8 @@ type TokenAuthSetterVerifier struct {
 	token                string
 }
 
+const maxAuthTimestampSkew = 10 * time.Minute
+
 func NewTokenAuth(additionalAuthScopes []v1.AuthScope, token string) *TokenAuthSetterVerifier {
 	return &TokenAuthSetterVerifier{
 		additionalAuthScopes: additionalAuthScopes,
@@ -62,6 +64,9 @@ func (auth *TokenAuthSetterVerifier) SetNewWorkConn(newWorkConnMsg *msg.NewWorkC
 }
 
 func (auth *TokenAuthSetterVerifier) VerifyLogin(m *msg.Login) error {
+	if err := verifyAuthTimestamp(m.Timestamp); err != nil {
+		return err
+	}
 	if !util.ConstantTimeEqString(util.GetAuthKey(auth.token, m.Timestamp), m.PrivilegeKey) {
 		return fmt.Errorf("token in login doesn't match token from configuration")
 	}
@@ -71,6 +76,9 @@ func (auth *TokenAuthSetterVerifier) VerifyLogin(m *msg.Login) error {
 func (auth *TokenAuthSetterVerifier) VerifyPing(m *msg.Ping) error {
 	if !slices.Contains(auth.additionalAuthScopes, v1.AuthScopeHeartBeats) {
 		return nil
+	}
+	if err := verifyAuthTimestamp(m.Timestamp); err != nil {
+		return err
 	}
 
 	if !util.ConstantTimeEqString(util.GetAuthKey(auth.token, m.Timestamp), m.PrivilegeKey) {
@@ -83,9 +91,32 @@ func (auth *TokenAuthSetterVerifier) VerifyNewWorkConn(m *msg.NewWorkConn) error
 	if !slices.Contains(auth.additionalAuthScopes, v1.AuthScopeNewWorkConns) {
 		return nil
 	}
+	if err := verifyAuthTimestamp(m.Timestamp); err != nil {
+		return err
+	}
 
 	if !util.ConstantTimeEqString(util.GetAuthKey(auth.token, m.Timestamp), m.PrivilegeKey) {
 		return fmt.Errorf("token in NewWorkConn doesn't match token from configuration")
 	}
 	return nil
+}
+
+// verifyAuthTimestamp rejects credentials that are outside a bounded window.
+func verifyAuthTimestamp(timestamp int64) error {
+	if timestamp <= 0 {
+		return fmt.Errorf("invalid authentication timestamp")
+	}
+	skew := time.Since(time.Unix(timestamp, 0))
+	if skew < 0 {
+		skew = -skew
+	}
+	if skew > maxAuthTimestampSkew {
+		return fmt.Errorf("authentication timestamp is outside the allowed window")
+	}
+	return nil
+}
+
+// VerifyAuthTimestamp reports whether timestamp is inside the allowed skew.
+func VerifyAuthTimestamp(timestamp int64) error {
+	return verifyAuthTimestamp(timestamp)
 }
