@@ -835,6 +835,18 @@ func (ctl *Control) RegisterProxy(pxyMsg *msg.NewProxy) (remoteAddr string, err 
 	if err != nil {
 		return
 	}
+	if ctl.sessionCtx.ServerCfg.DisableXTCP && v1.ProxyType(pxyConf.GetBaseConfig().Type) == v1.ProxyTypeXTCP {
+		return "", fmt.Errorf("xtcp proxy is disabled on this server")
+	}
+
+	if max := ctl.sessionCtx.ServerCfg.MaxProxiesPerClient; max > 0 {
+		ctl.mu.Lock()
+		num := len(ctl.proxies)
+		ctl.mu.Unlock()
+		if num >= int(max) {
+			return "", fmt.Errorf("exceed the max_proxies_per_client")
+		}
+	}
 
 	// User info
 	userInfo := plugin.UserInfo{

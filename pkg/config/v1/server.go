@@ -85,6 +85,9 @@ type ServerConfig struct {
 	// MaxPortsPerClient specifies the maximum number of ports a single client
 	// may proxy to. If this value is 0, no limit will be applied.
 	MaxPortsPerClient int64 `json:"maxPortsPerClient,omitempty"`
+	// MaxProxiesPerClient specifies the maximum number of proxies a single
+	// client may register. By default, this value is 100.
+	MaxProxiesPerClient int64 `json:"maxProxiesPerClient,omitempty"`
 	// UserConnTimeout specifies the maximum time to wait for a work
 	// connection. By default, this value is 10.
 	UserConnTimeout int64 `json:"userConnTimeout,omitempty"`
@@ -95,6 +98,11 @@ type ServerConfig struct {
 	NatHoleAnalysisDataReserveHours int64 `json:"natholeAnalysisDataReserveHours,omitempty"`
 
 	AllowPorts []types.PortsRange `json:"allowPorts,omitempty"`
+	// DisableRemotePortMapping rejects tcp and udp proxies. These proxy types
+	// make the server listen on a port that the client chooses.
+	DisableRemotePortMapping bool `json:"disableRemotePortMapping,omitempty"`
+	// DisableXTCP rejects xtcp proxies.
+	DisableXTCP bool `json:"disableXTCP,omitempty"`
 
 	HTTPPlugins []HTTPPluginOptions `json:"httpPlugins,omitempty"`
 }
@@ -120,7 +128,8 @@ func (c *ServerConfig) Complete() error {
 	}
 
 	c.VhostHTTPTimeout = util.EmptyOr(c.VhostHTTPTimeout, 60)
-	c.DetailedErrorsToClient = util.EmptyOr(c.DetailedErrorsToClient, new(true))
+	c.DetailedErrorsToClient = util.EmptyOr(c.DetailedErrorsToClient, new(false))
+	c.MaxProxiesPerClient = util.EmptyOr(c.MaxProxiesPerClient, 100)
 	c.UserConnTimeout = util.EmptyOr(c.UserConnTimeout, 10)
 	c.UDPPacketSize = util.EmptyOr(c.UDPPacketSize, 1500)
 	c.NatHoleAnalysisDataReserveHours = util.EmptyOr(c.NatHoleAnalysisDataReserveHours, 7*24)
