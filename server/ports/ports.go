@@ -146,11 +146,33 @@ func (pm *Manager) Acquire(name string, port int) (realPort int, err error) {
 	return
 }
 
+const maxReservedPorts = 10000
+
 // markPortAcquiredLocked records a successful acquisition. pm.mu must be held.
 func (pm *Manager) markPortAcquiredLocked(name string, port int, portCtx *PortCtx) {
+	if _, exists := pm.reservedPorts[name]; !exists && len(pm.reservedPorts) >= maxReservedPorts {
+		pm.evictOldestClosedReservedLocked()
+	}
 	pm.usedPorts[port] = portCtx
 	pm.reservedPorts[name] = portCtx
 	delete(pm.freePorts, port)
+}
+
+func (pm *Manager) evictOldestClosedReservedLocked() {
+	var victimName string
+	var victimTime time.Time
+	for name, ctx := range pm.reservedPorts {
+		if !ctx.Closed {
+			continue
+		}
+		if victimName == "" || ctx.UpdateTime.Before(victimTime) {
+			victimName = name
+			victimTime = ctx.UpdateTime
+		}
+	}
+	if victimName != "" {
+		delete(pm.reservedPorts, victimName)
+	}
 }
 
 func (pm *Manager) isPortAvailable(port int) bool {

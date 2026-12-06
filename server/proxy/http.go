@@ -19,6 +19,7 @@ import (
 	"net"
 	"reflect"
 	"strings"
+	"sync"
 
 	libio "github.com/fatedier/golib/io"
 
@@ -39,6 +40,7 @@ type HTTPProxy struct {
 	cfg *v1.HTTPProxyConfig
 
 	closeFuncs []func()
+	closeOnce  sync.Once
 }
 
 func NewHTTPProxy(baseProxy *BaseProxy) Proxy {
@@ -157,8 +159,10 @@ func (pxy *HTTPProxy) updateStatsAfterClosedConn(totalRead, totalWrite int64) {
 }
 
 func (pxy *HTTPProxy) Close() {
-	pxy.BaseProxy.Close()
-	for _, closeFn := range pxy.closeFuncs {
-		closeFn()
-	}
+	pxy.closeOnce.Do(func() {
+		pxy.BaseProxy.Close()
+		for _, closeFn := range pxy.closeFuncs {
+			closeFn()
+		}
+	})
 }

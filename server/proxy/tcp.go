@@ -19,6 +19,7 @@ import (
 	"net"
 	"reflect"
 	"strconv"
+	"sync"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 )
@@ -32,6 +33,7 @@ type TCPProxy struct {
 	cfg *v1.TCPProxyConfig
 
 	realBindPort int
+	closeOnce    sync.Once
 }
 
 func NewTCPProxy(baseProxy *BaseProxy) Proxy {
@@ -89,8 +91,10 @@ func (pxy *TCPProxy) Run() (remoteAddr string, err error) {
 }
 
 func (pxy *TCPProxy) Close() {
-	pxy.BaseProxy.Close()
-	if pxy.cfg.LoadBalancer.Group == "" {
-		pxy.rc.TCPPortManager.Release(pxy.realBindPort)
-	}
+	pxy.closeOnce.Do(func() {
+		pxy.BaseProxy.Close()
+		if pxy.cfg.LoadBalancer.Group == "" {
+			pxy.rc.TCPPortManager.Release(pxy.realBindPort)
+		}
+	})
 }

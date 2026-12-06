@@ -126,6 +126,25 @@ func (m *serverMetrics) CloseClient() {
 	m.info.ClientCounts.Dec(1)
 }
 
+const maxProxyStatisticsEntries = 10000
+
+func (m *serverMetrics) evictOldestClosedProxyLocked() {
+	var victimName string
+	var victimTime time.Time
+	for name, data := range m.info.ProxyStatistics {
+		if data.LastCloseTime.IsZero() || !data.LastStartTime.Before(data.LastCloseTime) {
+			continue
+		}
+		if victimName == "" || data.LastCloseTime.Before(victimTime) {
+			victimName = name
+			victimTime = data.LastCloseTime
+		}
+	}
+	if victimName != "" {
+		delete(m.info.ProxyStatistics, victimName)
+	}
+}
+
 func (m *serverMetrics) NewProxy(name string, proxyType string, user string, clientID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -138,6 +157,9 @@ func (m *serverMetrics) NewProxy(name string, proxyType string, user string, cli
 
 	proxyStats, ok := m.info.ProxyStatistics[name]
 	if !ok || proxyStats.ProxyType != proxyType {
+		if !ok && len(m.info.ProxyStatistics) >= maxProxyStatisticsEntries {
+			m.evictOldestClosedProxyLocked()
+		}
 		proxyStats = &ProxyStatistics{
 			Name:       name,
 			ProxyType:  proxyType,

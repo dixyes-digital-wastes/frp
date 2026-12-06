@@ -16,6 +16,7 @@ package proxy
 
 import (
 	"reflect"
+	"sync"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 )
@@ -26,7 +27,8 @@ func init() {
 
 type SUDPProxy struct {
 	*BaseProxy
-	cfg *v1.SUDPProxyConfig
+	cfg       *v1.SUDPProxyConfig
+	closeOnce sync.Once
 }
 
 func NewSUDPProxy(baseProxy *BaseProxy) Proxy {
@@ -46,6 +48,8 @@ func (pxy *SUDPProxy) Run() (remoteAddr string, err error) {
 }
 
 func (pxy *SUDPProxy) Close() {
-	pxy.BaseProxy.Close()
-	pxy.rc.VisitorManager.CloseListener(pxy.GetName())
+	pxy.closeOnce.Do(func() {
+		pxy.BaseProxy.Close()
+		pxy.rc.VisitorManager.CloseListener(pxy.GetName())
+	})
 }

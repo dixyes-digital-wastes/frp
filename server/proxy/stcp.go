@@ -16,6 +16,7 @@ package proxy
 
 import (
 	"reflect"
+	"sync"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 )
@@ -26,7 +27,8 @@ func init() {
 
 type STCPProxy struct {
 	*BaseProxy
-	cfg *v1.STCPProxyConfig
+	cfg       *v1.STCPProxyConfig
+	closeOnce sync.Once
 }
 
 func NewSTCPProxy(baseProxy *BaseProxy) Proxy {
@@ -46,6 +48,8 @@ func (pxy *STCPProxy) Run() (remoteAddr string, err error) {
 }
 
 func (pxy *STCPProxy) Close() {
-	pxy.BaseProxy.Close()
-	pxy.rc.VisitorManager.CloseListener(pxy.GetName())
+	pxy.closeOnce.Do(func() {
+		pxy.BaseProxy.Close()
+		pxy.rc.VisitorManager.CloseListener(pxy.GetName())
+	})
 }
