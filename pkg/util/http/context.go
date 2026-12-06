@@ -16,11 +16,14 @@ package http
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 
 	"github.com/gorilla/mux"
 )
+
+const maxRequestBodySize = 1 << 20
 
 type Context struct {
 	Req  *http.Request
@@ -45,7 +48,7 @@ func (c *Context) Query(key string) string {
 }
 
 func (c *Context) BindJSON(obj any) error {
-	body, err := io.ReadAll(c.Req.Body)
+	body, err := readBody(c.Req.Body)
 	if err != nil {
 		return err
 	}
@@ -53,5 +56,16 @@ func (c *Context) BindJSON(obj any) error {
 }
 
 func (c *Context) Body() ([]byte, error) {
-	return io.ReadAll(c.Req.Body)
+	return readBody(c.Req.Body)
+}
+
+func readBody(r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, maxRequestBodySize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxRequestBodySize {
+		return nil, fmt.Errorf("request body exceeds %d bytes", maxRequestBodySize)
+	}
+	return body, nil
 }
