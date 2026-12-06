@@ -1150,7 +1150,13 @@ func (svr *Service) registerControlWithAuth(
 	if internal && loginMsg.ClientSpec.AlwaysAuthPass {
 		authVerifier = auth.AlwaysPassVerifier
 	}
-	if err := authVerifier.VerifyLogin(loginMsg); err != nil {
+	if binder, ok := authVerifier.(auth.SessionBinder); ok {
+		boundVerifier, err := binder.VerifyLoginAndBind(loginMsg)
+		if err != nil {
+			return nil, err
+		}
+		authVerifier = boundVerifier
+	} else if err := authVerifier.VerifyLogin(loginMsg); err != nil {
 		return nil, err
 	}
 

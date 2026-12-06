@@ -24,6 +24,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -73,7 +74,10 @@ func createOIDCHTTPClient(trustedCAFile string, insecureSkipVerify bool, proxyUR
 		transport.Proxy = nil
 	}
 
-	return &http.Client{Transport: transport}, nil
+	return &http.Client{
+		Transport: transport,
+		Timeout:   oidcRequestTimeout,
+	}, nil
 }
 
 // nonCachingTokenSource wraps a clientcredentials.Config to fetch a fresh
@@ -265,19 +269,36 @@ type TokenVerifier interface {
 	Verify(context.Context, string) (*oidc.IDToken, error)
 }
 
+const (
+	oidcRequestTimeout = 15 * time.Second
+	maxOIDCSubjects    = 10000
+)
+
+// SessionBinder is optionally implemented by Verifiers that can bind
+// post-login checks (Ping, NewWorkConn) to the specific identity verified at login.
+type SessionBinder interface {
+	VerifyLoginAndBind(*msg.Login) (Verifier, error)
+}
+
 type OidcAuthConsumer struct {
 	additionalAuthScopes []v1.AuthScope
 
 	verifier          TokenVerifier
 	mu                sync.RWMutex
-	subjectsFromLogin map[string]struct{}
+	subjectsFromLogin map[string]time.Time
 }
 
 func NewTokenVerifier(cfg v1.AuthOIDCServerConfig) (TokenVerifier, error) {
 	if cfg.Audience == "" {
 		return nil, fmt.Errorf("OIDC audience is required")
 	}
-	provider, err := oidc.NewProvider(context.Background(), cfg.Issuer)
+	if cfg.Issuer == "" {
+		return nil, fmt.Errorf("OIDC issuer is required")
+	}
+	httpClient := &http.Client{Timeout: oidcRequestTimeout}
+	ctx, cancel := context.WithTimeout(oidc.ClientContext(context.Background(), httpClient), oidcRequestTimeout)
+	defer cancel()
+	provider, err := oidc.NewProvider(ctx, cfg.Issuer)
 	if err != nil {
 		return nil, fmt.Errorf("create OIDC provider: %w", err)
 	}
@@ -294,25 +315,68 @@ func NewOidcAuthVerifier(additionalAuthScopes []v1.AuthScope, verifier TokenVeri
 	return &OidcAuthConsumer{
 		additionalAuthScopes: additionalAuthScopes,
 		verifier:             verifier,
-		subjectsFromLogin:    make(map[string]struct{}),
+		subjectsFromLogin:    make(map[string]time.Time),
 	}
+}
+
+func (auth *OidcAuthConsumer) verifyLoginSubject(loginMsg *msg.Login) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), oidcRequestTimeout)
+	defer cancel()
+	token, err := auth.verifier.Verify(ctx, loginMsg.PrivilegeKey)
+	if err != nil {
+		return "", fmt.Errorf("invalid OIDC token in login: %v", err)
+	}
+	if token.Subject == "" {
+		return "", fmt.Errorf("invalid OIDC token in login: empty subject")
+	}
+	now := time.Now()
+	auth.mu.Lock()
+	if _, exists := auth.subjectsFromLogin[token.Subject]; !exists && len(auth.subjectsFromLogin) >= maxOIDCSubjects {
+		var oldestKey string
+		var oldestTime time.Time
+		first := true
+		for k, ts := range auth.subjectsFromLogin {
+			if first || ts.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = ts
+				first = false
+			}
+		}
+		if !first {
+			delete(auth.subjectsFromLogin, oldestKey)
+		}
+	}
+	auth.subjectsFromLogin[token.Subject] = now
+	auth.mu.Unlock()
+	return token.Subject, nil
 }
 
 func (auth *OidcAuthConsumer) VerifyLogin(loginMsg *msg.Login) (err error) {
-	token, err := auth.verifier.Verify(context.Background(), loginMsg.PrivilegeKey)
+	_, err = auth.verifyLoginSubject(loginMsg)
+	return err
+}
+
+func (auth *OidcAuthConsumer) VerifyLoginAndBind(loginMsg *msg.Login) (Verifier, error) {
+	subject, err := auth.verifyLoginSubject(loginMsg)
 	if err != nil {
-		return fmt.Errorf("invalid OIDC token in login: %v", err)
+		return nil, err
 	}
-	auth.mu.Lock()
-	auth.subjectsFromLogin[token.Subject] = struct{}{}
-	auth.mu.Unlock()
-	return nil
+	return &oidcSessionVerifier{
+		additionalAuthScopes: auth.additionalAuthScopes,
+		verifier:             auth.verifier,
+		subject:              subject,
+	}, nil
 }
 
 func (auth *OidcAuthConsumer) verifyPostLoginToken(privilegeKey string) (err error) {
-	token, err := auth.verifier.Verify(context.Background(), privilegeKey)
+	ctx, cancel := context.WithTimeout(context.Background(), oidcRequestTimeout)
+	defer cancel()
+	token, err := auth.verifier.Verify(ctx, privilegeKey)
 	if err != nil {
 		return fmt.Errorf("invalid OIDC token in ping: %v", err)
+	}
+	if token.Subject == "" {
+		return fmt.Errorf("invalid OIDC token in ping: empty subject")
 	}
 	auth.mu.RLock()
 	_, ok := auth.subjectsFromLogin[token.Subject]
@@ -323,6 +387,43 @@ func (auth *OidcAuthConsumer) verifyPostLoginToken(privilegeKey string) (err err
 			token.Subject)
 	}
 	return nil
+}
+
+type oidcSessionVerifier struct {
+	additionalAuthScopes []v1.AuthScope
+	verifier             TokenVerifier
+	subject              string
+}
+
+func (s *oidcSessionVerifier) VerifyLogin(*msg.Login) error {
+	return nil
+}
+
+func (s *oidcSessionVerifier) verifyToken(privilegeKey string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), oidcRequestTimeout)
+	defer cancel()
+	token, err := s.verifier.Verify(ctx, privilegeKey)
+	if err != nil {
+		return fmt.Errorf("invalid OIDC token: %v", err)
+	}
+	if token.Subject == "" || token.Subject != s.subject {
+		return fmt.Errorf("received different OIDC subject for session")
+	}
+	return nil
+}
+
+func (s *oidcSessionVerifier) VerifyPing(pingMsg *msg.Ping) error {
+	if !slices.Contains(s.additionalAuthScopes, v1.AuthScopeHeartBeats) {
+		return nil
+	}
+	return s.verifyToken(pingMsg.PrivilegeKey)
+}
+
+func (s *oidcSessionVerifier) VerifyNewWorkConn(newWorkConnMsg *msg.NewWorkConn) error {
+	if !slices.Contains(s.additionalAuthScopes, v1.AuthScopeNewWorkConns) {
+		return nil
+	}
+	return s.verifyToken(newWorkConnMsg.PrivilegeKey)
 }
 
 func (auth *OidcAuthConsumer) VerifyPing(pingMsg *msg.Ping) (err error) {
