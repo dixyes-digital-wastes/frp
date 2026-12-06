@@ -67,7 +67,7 @@ func newServer(bindAddr string, port int, user, password string, tlsConfig *v1.T
 	router := mux.NewRouter()
 	hs := &http.Server{
 		Addr:         addr,
-		Handler:      router,
+		Handler:      securityHandler(router),
 		ReadTimeout:  defaultReadTimeout,
 		WriteTimeout: defaultWriteTimeout,
 	}
