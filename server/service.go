@@ -165,6 +165,12 @@ func NewService(cfg *v1.ServerConfig) (*Service, error) {
 	if cfg.WebServer.Port > 0 && cfg.WebServer.User == "" && cfg.WebServer.Password == "" {
 		log.Warnf("webServer has no authentication: set webServer.user and webServer.password")
 	}
+	if cfg.MetricsServer.Port > 0 && cfg.MetricsServer.User == "" && cfg.MetricsServer.Password == "" {
+		log.Warnf("metricsServer has no authentication: set metricsServer.user and metricsServer.password")
+	}
+	if cfg.SSHTunnelGateway.BindPort > 0 && cfg.SSHTunnelGateway.AuthorizedKeysFile == "" {
+		log.Warnf("sshTunnelGateway has no authorizedKeysFile: SSH client auth is disabled (token auth only)")
+	}
 
 	tlsConfig, err := transport.NewServerTLSConfig(
 		cfg.Transport.TLS.CertFile,
@@ -177,6 +183,9 @@ func NewService(cfg *v1.ServerConfig) (*Service, error) {
 	authRuntime, err := auth.BuildServerAuth(&cfg.Auth)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Auth.Method == v1.AuthMethodToken && cfg.Auth.TokenSource != nil && len(authRuntime.EncryptionKey()) == 0 {
+		log.Warnf("resolved auth.tokenSource is empty: any client can connect and create proxies")
 	}
 
 	clientRegistry := registry.NewClientRegistry()
@@ -1144,10 +1153,8 @@ func (svr *Service) registerControlWithAuth(
 	xl := xlog.FromContextSafe(ctx)
 	xl.AppendPrefix(loginMsg.RunID)
 	ctx = xlog.NewContext(ctx, xl)
-	xl.Infof("client login info: ip [%s] version [%s] hostname [%s] os [%s] arch [%s]",
-		ctlConn.RemoteAddr().String(), loginMsg.Version, loginMsg.Hostname, loginMsg.Os, loginMsg.Arch)
 
-	// Check auth.
+	// Check auth before logging client-supplied metadata.
 	if authRuntime == nil {
 		authRuntime = svr.currentAuth()
 	}
@@ -1164,6 +1171,8 @@ func (svr *Service) registerControlWithAuth(
 	} else if err := authVerifier.VerifyLogin(loginMsg); err != nil {
 		return nil, err
 	}
+	xl.Infof("client login info: ip [%s] version [%q] hostname [%q] os [%q] arch [%q]",
+		ctlConn.RemoteAddr().String(), loginMsg.Version, loginMsg.Hostname, loginMsg.Os, loginMsg.Arch)
 
 	ctl, err := NewControl(ctx, &SessionContext{
 		RC:             svr.rc,

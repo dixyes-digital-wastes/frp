@@ -32,9 +32,10 @@ func (rw *responseWriter) WriteHeader(code int) {
 
 func NewRequestLogger(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		log.Infof("http request: [%s]", r.URL.Path)
+		escapedPath := r.URL.EscapedPath()
+		log.Infof("http request: [%s]", escapedPath)
 		rw := &responseWriter{ResponseWriter: w, code: http.StatusOK}
 		next.ServeHTTP(rw, r)
-		log.Infof("http response [%s]: code [%d]", r.URL.Path, rw.code)
+		log.Infof("http response [%s]: code [%d]", escapedPath, rw.code)
 	})
 }

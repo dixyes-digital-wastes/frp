@@ -652,9 +652,10 @@ func (ctl *Control) finishLocked() {
 func (ctl *Control) GetWorkConn() (workConn *proxy.WorkConn, err error) {
 	xl := ctl.xl
 	defer func() {
-		if err := recover(); err != nil {
-			xl.Errorf("panic error: %v", err)
+		if r := recover(); r != nil {
+			xl.Errorf("panic error: %v", r)
 			xl.Errorf(string(debug.Stack()))
+			err = fmt.Errorf("panic error: %v", r)
 		}
 	}()
 
