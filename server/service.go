@@ -146,6 +146,19 @@ type Service struct {
 }
 
 func NewService(cfg *v1.ServerConfig) (*Service, error) {
+	if cfg.Auth.Method == v1.AuthMethodToken && cfg.Auth.Token == "" && cfg.Auth.TokenSource == nil {
+		log.Warnf("auth.token is empty: any client can connect and create proxies")
+	}
+	if cfg.Auth.Method == v1.AuthMethodToken && cfg.Auth.Token != "" {
+		log.Warnf("auth.user and allowUsers are client-declared; use per-client tokens for isolation")
+	}
+	if !cfg.Transport.TLS.Force {
+		log.Warnf("transport.tls.force is false: v2 Login is not protected by AEAD, enable TLS")
+	}
+	if cfg.WebServer.Port > 0 && cfg.WebServer.User == "" && cfg.WebServer.Password == "" {
+		log.Warnf("webServer has no authentication: set webServer.user and webServer.password")
+	}
+
 	tlsConfig, err := transport.NewServerTLSConfig(
 		cfg.Transport.TLS.CertFile,
 		cfg.Transport.TLS.KeyFile,
