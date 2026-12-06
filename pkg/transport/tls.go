@@ -24,6 +24,8 @@ import (
 	"math/big"
 	"os"
 	"time"
+
+	"github.com/fatedier/frp/pkg/util/log"
 )
 
 func newCustomTLSKeyPair(certfile, keyfile string) (*tls.Certificate, error) {
@@ -192,6 +194,7 @@ func newClientTLSConfig(
 		// platform verifier on macOS and Windows.
 		base.InsecureSkipVerify = false
 	default:
+		log.Warnf("client TLS certificate verification is disabled: set transport.tls.useSystemCa or trustedCaFile")
 		base.InsecureSkipVerify = true
 	}
 
