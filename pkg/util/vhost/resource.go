@@ -27,9 +27,13 @@ import (
 
 var NotFoundPagePath = ""
 
+const maxNotFoundPageBytes = 1 << 20 // 1 MiB
+
 var (
-	notFoundPageOnce sync.Once
-	notFoundPage     []byte
+	notFoundPageMu     sync.RWMutex
+	notFoundPageLoaded bool
+	notFoundPagePath   string
+	notFoundPage       []byte
 )
 
 const (
@@ -57,25 +61,49 @@ Please try again later.</p>
 )
 
 func getNotFoundPageContent() []byte {
-	notFoundPageOnce.Do(func() {
-		notFoundPage = []byte(NotFound)
-		if NotFoundPagePath == "" {
-			return
-		}
-		buf, err := os.ReadFile(NotFoundPagePath)
+	path := NotFoundPagePath
+	notFoundPageMu.RLock()
+	if notFoundPageLoaded && notFoundPagePath == path {
+		content := notFoundPage
+		notFoundPageMu.RUnlock()
+		return content
+	}
+	notFoundPageMu.RUnlock()
+
+	notFoundPageMu.Lock()
+	defer notFoundPageMu.Unlock()
+	if notFoundPageLoaded && notFoundPagePath == path {
+		return notFoundPage
+	}
+
+	content := []byte(NotFound)
+	if path != "" {
+		f, err := os.Open(path)
 		if err != nil {
 			log.Warnf("read custom 404 page error: %v", err)
-			return
+		} else {
+			buf, readErr := io.ReadAll(io.LimitReader(f, maxNotFoundPageBytes+1))
+			_ = f.Close()
+			if readErr != nil {
+				log.Warnf("read custom 404 page error: %v", readErr)
+			} else if len(buf) > maxNotFoundPageBytes {
+				log.Warnf("custom 404 page exceeds %d bytes, using default", maxNotFoundPageBytes)
+			} else {
+				content = buf
+			}
 		}
-		notFoundPage = buf
-	})
+	}
+	notFoundPage = content
+	notFoundPagePath = path
+	notFoundPageLoaded = true
 	return notFoundPage
 }
 
 func NotFoundResponse() *http.Response {
 	header := make(http.Header)
 	header.Set("server", "frp/"+version.Full())
-	header.Set("Content-Type", "text/html")
+	header.Set("Content-Type", "text/html; charset=utf-8")
+	header.Set("X-Content-Type-Options", "nosniff")
 
 	content := getNotFoundPageContent()
 	res := &http.Response{

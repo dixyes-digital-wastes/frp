@@ -40,7 +40,7 @@ func GetHTTPSHostname(c net.Conn) (_ net.Conn, _ map[string]string, err error) {
 	reqInfoMap := make(map[string]string, 0)
 	sc, rd := libnet.NewSharedConn(c)
 
-	clientHello, err := readClientHello(rd)
+	clientHello, err := readClientHello(io.LimitReader(rd, 64<<10+1024))
 	if err != nil {
 		return nil, reqInfoMap, err
 	}
