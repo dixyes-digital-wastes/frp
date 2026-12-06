@@ -15,8 +15,9 @@
 package util
 
 import (
-	"crypto/md5"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
@@ -48,11 +49,10 @@ func RandIDWithLen(idLen int) (id string, err error) {
 }
 
 func GetAuthKey(token string, timestamp int64) (key string) {
-	md5Ctx := md5.New()
-	md5Ctx.Write([]byte(token))
-	md5Ctx.Write([]byte(strconv.FormatInt(timestamp, 10)))
-	data := md5Ctx.Sum(nil)
-	return hex.EncodeToString(data)
+	mac := hmac.New(sha256.New, []byte(token))
+	mac.Write([]byte("frp-auth:"))
+	mac.Write([]byte(strconv.FormatInt(timestamp, 10)))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 func CanonicalAddr(host string, port int) (addr string) {

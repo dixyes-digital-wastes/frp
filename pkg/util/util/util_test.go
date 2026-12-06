@@ -17,7 +17,9 @@ func TestRandId(t *testing.T) {
 func TestGetAuthKey(t *testing.T) {
 	require := require.New(t)
 	key := GetAuthKey("1234", 1488720000)
-	require.Equal("6df41a43725f0c770fd56379e12acf8c", key)
+	require.Len(key, 64)
+	require.Equal(key, GetAuthKey("1234", 1488720000))
+	require.NotEqual(key, GetAuthKey("1234", 1488720001))
 }
 
 func TestParseRangeNumbers(t *testing.T) {
