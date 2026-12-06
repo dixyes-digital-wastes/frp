@@ -433,6 +433,9 @@ func (svr *Service) ReloadAuth(cfg *v1.AuthServerConfig) error {
 	if err != nil {
 		return err
 	}
+	if cfg.Method == v1.AuthMethodToken && len(reloaded.EncryptionKey()) == 0 {
+		log.Warnf("reloaded auth.token is empty: any client can connect without a secret")
+	}
 	svr.authMu.Lock()
 	svr.auth = reloaded
 	svr.authMu.Unlock()
@@ -598,16 +601,17 @@ func (svr *Service) handleConnection(ctx context.Context, conn net.Conn, interna
 		var ctl *Control
 		if err == nil {
 			m = &retContent.Login
+			authRuntime := svr.currentAuth()
 			controlConn := acceptedConn.conn
 			if !internal {
 				var controlRW io.ReadWriter
-				controlRW, err = acceptedConn.newControlReadWriter(conn, svr.currentAuth().EncryptionKey())
+				controlRW, err = acceptedConn.newControlReadWriter(conn, authRuntime.EncryptionKey())
 				if err == nil {
 					controlConn = acceptedConn.messageConnFor(controlRW)
 				}
 			}
 			if err == nil {
-				ctl, err = svr.RegisterControl(controlConn, m, internal, acceptedConn.wireProtocol, acceptedConn.udpPacketCodec, session)
+				ctl, err = svr.registerControlWithAuth(controlConn, m, internal, acceptedConn.wireProtocol, acceptedConn.udpPacketCodec, session, authRuntime)
 			}
 		}
 
@@ -957,6 +961,18 @@ func (svr *Service) RegisterControl(
 	udpPacketCodec string,
 	session io.Closer,
 ) (*Control, error) {
+	return svr.registerControlWithAuth(ctlConn, loginMsg, internal, wireProtocol, udpPacketCodec, session, svr.currentAuth())
+}
+
+func (svr *Service) registerControlWithAuth(
+	ctlConn *msg.Conn,
+	loginMsg *msg.Login,
+	internal bool,
+	wireProtocol string,
+	udpPacketCodec string,
+	session io.Closer,
+	authRuntime *auth.ServerAuth,
+) (*Control, error) {
 	switch wireProtocol {
 	case wire.ProtocolV1:
 		if udpPacketCodec != "" {
@@ -993,7 +1009,9 @@ func (svr *Service) RegisterControl(
 		ctlConn.RemoteAddr().String(), loginMsg.Version, loginMsg.Hostname, loginMsg.Os, loginMsg.Arch)
 
 	// Check auth.
-	authRuntime := svr.currentAuth()
+	if authRuntime == nil {
+		authRuntime = svr.currentAuth()
+	}
 	authVerifier := authRuntime.Verifier
 	if internal && loginMsg.ClientSpec.AlwaysAuthPass {
 		authVerifier = auth.AlwaysPassVerifier

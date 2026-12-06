@@ -17,10 +17,13 @@ package auth
 import (
 	"context"
 	"fmt"
+	"time"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 	"github.com/fatedier/frp/pkg/msg"
 )
+
+const authBuildTimeout = 30 * time.Second
 
 type Setter interface {
 	SetLogin(*msg.Login) error
@@ -103,7 +106,9 @@ func BuildServerAuth(cfg *v1.AuthServerConfig) (*ServerAuth, error) {
 	}
 	resolved := *cfg
 	if resolved.Method == v1.AuthMethodToken && resolved.TokenSource != nil {
-		token, err := resolved.TokenSource.Resolve(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), authBuildTimeout)
+		defer cancel()
+		token, err := resolved.TokenSource.Resolve(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve auth.tokenSource: %w", err)
 		}
@@ -129,6 +134,8 @@ func NewAuthVerifier(cfg v1.AuthServerConfig) (authVerifier Verifier, err error)
 			return nil, err
 		}
 		authVerifier = NewOidcAuthVerifier(cfg.AdditionalScopes, tokenVerifier)
+	default:
+		return nil, fmt.Errorf("unsupported auth method: %s", cfg.Method)
 	}
 	return authVerifier, nil
 }

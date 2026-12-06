@@ -95,7 +95,7 @@ var rootCmd = &cobra.Command{
 			os.Exit(1)
 		}
 
-		if err := runServer(svrCfg); err != nil {
+		if err := runServer(svrCfg, validator); err != nil {
 			fmt.Println(err)
 			os.Exit(1)
 		}
@@ -110,7 +110,7 @@ func Execute() {
 	}
 }
 
-func runServer(cfg *v1.ServerConfig) (err error) {
+func runServer(cfg *v1.ServerConfig, validator *validation.ConfigValidator) (err error) {
 	log.InitLogger(cfg.Log.To, cfg.Log.Level, int(cfg.Log.MaxDays), cfg.Log.DisablePrintColor)
 
 	if cfgFile != "" {
@@ -126,12 +126,26 @@ func runServer(cfg *v1.ServerConfig) (err error) {
 	if cfgFile != "" {
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, syscall.SIGHUP)
+		defer func() {
+			signal.Stop(sigCh)
+			close(sigCh)
+		}()
 		go func() {
 			for range sigCh {
 				reloaded, _, err := config.LoadServerConfig(cfgFile, strictConfigMode)
 				if err != nil {
 					log.Errorf("reload config failed: %v", err)
 					continue
+				}
+				if validator != nil {
+					warning, err := validator.ValidateServerConfig(reloaded)
+					if warning != nil {
+						log.Warnf("reload config warning: %v", warning)
+					}
+					if err != nil {
+						log.Errorf("reload config validation failed: %v", err)
+						continue
+					}
 				}
 				if err := svr.ReloadAuth(&reloaded.Auth); err != nil {
 					log.Errorf("reload auth failed: %v", err)

@@ -52,3 +52,13 @@ func TestTokenAuthTimestampWindowScopes(t *testing.T) {
 		t.Fatal("stale work connection timestamp was accepted")
 	}
 }
+
+func TestNewAuthVerifierRejectsUnknownMethod(t *testing.T) {
+	verifier, err := NewAuthVerifier(v1.AuthServerConfig{Method: "unknown"})
+	if err == nil {
+		t.Fatal("unknown auth method was accepted")
+	}
+	if verifier != nil {
+		t.Fatal("expected nil verifier on error")
+	}
+}
