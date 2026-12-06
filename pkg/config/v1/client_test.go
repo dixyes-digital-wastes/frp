@@ -42,4 +42,5 @@ func TestAuthClientConfig_Complete(t *testing.T) {
 	err := cfg.Complete()
 	require.NoError(err)
 	require.EqualValues("token", cfg.Method)
+	require.Contains(cfg.AdditionalScopes, AuthScopeNewWorkConns)
 }

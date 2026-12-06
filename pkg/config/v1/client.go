@@ -207,6 +207,9 @@ type AuthClientConfig struct {
 
 func (c *AuthClientConfig) Complete() error {
 	c.Method = util.EmptyOr(c.Method, "token")
+	if c.Method == AuthMethodToken && !lo.Contains(c.AdditionalScopes, AuthScopeNewWorkConns) {
+		c.AdditionalScopes = append(c.AdditionalScopes, AuthScopeNewWorkConns)
+	}
 	return nil
 }
 
