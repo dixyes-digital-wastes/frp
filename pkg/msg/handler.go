@@ -118,6 +118,8 @@ type Dispatcher struct {
 	msgHandlers map[reflect.Type]func(Message)
 }
 
+const writeTimeout = 10 * time.Second
+
 // NewDispatcher uses SetReadDeadline, when supported, and Close, when rw
 // implements io.Closer, to interrupt ReadMsg after a write failure. Without a
 // working read deadline, Close or the caller must arrange for ReadMsg to return.
@@ -159,7 +161,16 @@ func (d *Dispatcher) sendLoop() {
 		case <-d.stopCh:
 			return
 		case m := <-d.sendCh:
-			if err := d.rw.WriteMsg(m); err != nil {
+			var conn interface{ SetWriteDeadline(time.Time) error }
+			if c, ok := d.rw.(interface{ SetWriteDeadline(time.Time) error }); ok {
+				conn = c
+				_ = c.SetWriteDeadline(time.Now().Add(writeTimeout))
+			}
+			err := d.rw.WriteMsg(m)
+			if conn != nil {
+				_ = conn.SetWriteDeadline(time.Time{})
+			}
+			if err != nil {
 				d.stop()
 				return
 			}
