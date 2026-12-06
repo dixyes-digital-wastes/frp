@@ -179,6 +179,9 @@ type ServerTransportConfig struct {
 	QUIC QUICOptions `json:"quic,omitempty"`
 	// TLS specifies TLS settings for the connection from the client.
 	TLS TLSServerConfig `json:"tls,omitempty"`
+	// WorkConnStartTimeout specifies the write deadline for StartWorkConn in
+	// seconds. By default, this value is 10. Set 0 to disable the deadline.
+	WorkConnStartTimeout int64 `json:"workConnStartTimeout,omitempty"`
 }
 
 func (c *ServerTransportConfig) Complete() {
@@ -196,6 +199,7 @@ func (c *ServerTransportConfig) Complete() {
 	if c.TLS.TrustedCaFile != "" {
 		c.TLS.Force = true
 	}
+	c.WorkConnStartTimeout = util.EmptyOr(c.WorkConnStartTimeout, 10)
 }
 
 type TLSServerConfig struct {

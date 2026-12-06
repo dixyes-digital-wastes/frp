@@ -47,15 +47,23 @@ func RegisterProxyFactory(proxyConfType reflect.Type, factory func(*BaseProxy) P
 }
 
 type WorkConn struct {
-	conn *msg.Conn
+	conn    *msg.Conn
+	timeout time.Duration
 }
 
 func NewWorkConn(conn *msg.Conn) *WorkConn {
-	return &WorkConn{conn: conn}
+	return &WorkConn{conn: conn, timeout: 10 * time.Second}
 }
 
 func (c *WorkConn) Start(m *msg.StartWorkConn) (net.Conn, error) {
-	if err := c.conn.WriteMsg(m); err != nil {
+	if c.timeout > 0 {
+		_ = c.conn.SetWriteDeadline(time.Now().Add(c.timeout))
+	}
+	err := c.conn.WriteMsg(m)
+	if c.timeout > 0 {
+		_ = c.conn.SetWriteDeadline(time.Time{})
+	}
+	if err != nil {
 		return nil, err
 	}
 	return c.conn, nil
@@ -172,6 +180,9 @@ func (pxy *BaseProxy) GetWorkConnFromPool(src, dst net.Addr) (workConn net.Conn,
 		if dst != nil {
 			dstAddr, dstPortStr, _ = net.SplitHostPort(dst.String())
 			dstPort, _ = strconv.ParseUint(dstPortStr, 10, 16)
+		}
+		if pxy.serverCfg != nil {
+			pxyWorkConn.timeout = time.Duration(pxy.serverCfg.Transport.WorkConnStartTimeout) * time.Second
 		}
 		workConn, err = pxyWorkConn.Start(&msg.StartWorkConn{
 			ProxyName: pxy.GetName(),

@@ -18,6 +18,7 @@ import (
 	"context"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -53,6 +54,20 @@ func TestWorkConnStartWritesStartWorkConn(t *testing.T) {
 	result := <-resultCh
 	require.NoError(t, result.err)
 	require.Same(t, serverMsgConn, result.conn)
+}
+
+func TestWorkConnStartHonorsTimeout(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+
+	workConn := NewWorkConn(msg.NewConn(server, msg.NewV2ReadWriter(server)))
+	workConn.timeout = 20 * time.Millisecond
+
+	started := time.Now()
+	_, err := workConn.Start(&msg.StartWorkConn{ProxyName: "tcp"})
+	require.Error(t, err)
+	require.Less(t, time.Since(started), time.Second)
 }
 
 func TestGetWorkConnFromPoolStartWorkConnUnchangedForUDPWireV2(t *testing.T) {
