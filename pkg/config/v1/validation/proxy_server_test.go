@@ -31,10 +31,31 @@ func TestDisableRemotePortMappingKeepsSTCP(t *testing.T) {
 	}
 }
 
-func TestValidateProxyNameRejectsDot(t *testing.T) {
-	cfg := &v1.ProxyBaseConfig{Name: "bad.name"}
-	if err := validateProxyBaseConfigForServer(cfg); err == nil {
-		t.Fatal("proxy name containing a dot was accepted")
+func TestValidateProxyNameForServerAndUser(t *testing.T) {
+	// Server base config allows single user.name prefix, but rejects empty, extra dots, or control chars.
+	if err := validateProxyBaseConfigForServer(&v1.ProxyBaseConfig{Name: "alice.web"}); err != nil {
+		t.Fatalf("prefixed proxy name was rejected: %v", err)
+	}
+	for _, bad := range []string{"", "alice.", ".web", "alice.a.b", "bad\nname", "bad\x1bname"} {
+		if err := validateProxyBaseConfigForServer(&v1.ProxyBaseConfig{Name: bad}); err == nil {
+			t.Fatalf("invalid proxy name %q was accepted", bad)
+		}
+	}
+
+	// Ownership checks enforce user prefix matching.
+	if err := ValidateProxyNameForUser("web", ""); err != nil {
+		t.Fatalf("unprefixed name for empty user rejected: %v", err)
+	}
+	if err := ValidateProxyNameForUser("bad.name", ""); err == nil {
+		t.Fatal("dotted proxy name for empty user was accepted")
+	}
+	if err := ValidateProxyNameForUser("alice.web", "alice"); err != nil {
+		t.Fatalf("matching user prefix rejected: %v", err)
+	}
+	for _, bad := range []string{"web", "bob.web", "alice.", "alice.a.b", "alice.web\r\n"} {
+		if err := ValidateProxyNameForUser(bad, "alice"); err == nil {
+			t.Fatalf("mismatched/invalid name %q for user alice was accepted", bad)
+		}
 	}
 }
 

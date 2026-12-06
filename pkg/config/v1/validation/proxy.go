@@ -19,20 +19,63 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 	utilvalidation "github.com/fatedier/frp/pkg/util/validation"
 )
 
+const maxProxyNameLength = 128
+
+func validateIdentifierSegment(field, value string, disallowDot bool) error {
+	if value == "" {
+		return fmt.Errorf("%s should not be empty", field)
+	}
+	if len(value) > maxProxyNameLength {
+		return fmt.Errorf("%s is too long (max %d bytes)", field, maxProxyNameLength)
+	}
+	if !utf8.ValidString(value) {
+		return fmt.Errorf("%s must be valid UTF-8", field)
+	}
+	if disallowDot && strings.Contains(value, ".") {
+		return fmt.Errorf("%s must not contain '.'", field)
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return fmt.Errorf("%s must not contain control characters", field)
+		}
+	}
+	return nil
+}
+
+// ValidateProxyNameForUser verifies that a wire-level proxy name matches the
+// session's authenticated user namespace and contains no invalid characters.
+func ValidateProxyNameForUser(name, user string) error {
+	if user == "" {
+		return validateIdentifierSegment("name", name, true)
+	}
+	if err := validateIdentifierSegment("user", user, true); err != nil {
+		return err
+	}
+	prefix := user + "."
+	if !strings.HasPrefix(name, prefix) {
+		return fmt.Errorf("proxy name must start with user prefix %q", prefix)
+	}
+	return validateIdentifierSegment("name", strings.TrimPrefix(name, prefix), true)
+}
+
 func validateProxyBaseConfigForClient(c *v1.ProxyBaseConfig) error {
-	if c.Name == "" {
-		return errors.New("name should not be empty")
+	if err := validateIdentifierSegment("name", c.Name, true); err != nil {
+		return err
 	}
-	if strings.Contains(c.Name, ".") {
-		return errors.New("name must not contain '.'")
-	}
-	if c.LoadBalancer.Group != "" && c.LoadBalancer.GroupKey == "" {
-		return errors.New("groupKey should not be empty when group is set")
+	if c.LoadBalancer.Group != "" {
+		if err := validateIdentifierSegment("group", c.LoadBalancer.Group, false); err != nil {
+			return err
+		}
+		if c.LoadBalancer.GroupKey == "" {
+			return errors.New("groupKey should not be empty when group is set")
+		}
 	}
 
 	if err := ValidateAnnotations(c.Annotations); err != nil {
@@ -70,11 +113,30 @@ func validateProxyBaseConfigForClient(c *v1.ProxyBaseConfig) error {
 }
 
 func validateProxyBaseConfigForServer(c *v1.ProxyBaseConfig) error {
-	if strings.Contains(c.Name, ".") {
-		return errors.New("name must not contain '.'")
+	if c.Name == "" {
+		return errors.New("name should not be empty")
 	}
-	if c.LoadBalancer.Group != "" && c.LoadBalancer.GroupKey == "" {
-		return errors.New("groupKey should not be empty when group is set")
+	if dot := strings.IndexByte(c.Name, '.'); dot >= 0 {
+		userPart := c.Name[:dot]
+		namePart := c.Name[dot+1:]
+		if err := validateIdentifierSegment("user", userPart, true); err != nil {
+			return err
+		}
+		if err := validateIdentifierSegment("name", namePart, true); err != nil {
+			return err
+		}
+	} else {
+		if err := validateIdentifierSegment("name", c.Name, true); err != nil {
+			return err
+		}
+	}
+	if c.LoadBalancer.Group != "" {
+		if err := validateIdentifierSegment("group", c.LoadBalancer.Group, false); err != nil {
+			return err
+		}
+		if c.LoadBalancer.GroupKey == "" {
+			return errors.New("groupKey should not be empty when group is set")
+		}
 	}
 	if err := ValidateAnnotations(c.Annotations); err != nil {
 		return err
