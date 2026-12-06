@@ -74,22 +74,34 @@ type TunnelServer struct {
 
 	vc                 *virtual.Client
 	peerServerListener *netpkg.InternalListener
+	handshakeTimeout   time.Duration
+	maxChannelsPerConn int
 	doneCh             chan struct{}
 	closeDoneChOnce    sync.Once
 }
 
-func NewTunnelServer(conn net.Conn, sc *ssh.ServerConfig, peerServerListener *netpkg.InternalListener) (*TunnelServer, error) {
+func NewTunnelServer(
+	conn net.Conn,
+	sc *ssh.ServerConfig,
+	peerServerListener *netpkg.InternalListener,
+	handshakeTimeout time.Duration,
+	maxChannelsPerConn int,
+) (*TunnelServer, error) {
 	s := &TunnelServer{
 		underlyingConn:     conn,
 		sc:                 sc,
 		peerServerListener: peerServerListener,
+		handshakeTimeout:   handshakeTimeout,
+		maxChannelsPerConn: maxChannelsPerConn,
 		doneCh:             make(chan struct{}),
 	}
 	return s, nil
 }
 
 func (s *TunnelServer) Run() error {
+	_ = s.underlyingConn.SetDeadline(time.Now().Add(s.handshakeTimeout))
 	sshConn, channels, requests, err := ssh.NewServerConn(s.underlyingConn, s.sc)
+	_ = s.underlyingConn.SetDeadline(time.Time{})
 	if err != nil {
 		return err
 	}
@@ -228,7 +240,13 @@ func (s *TunnelServer) waitForwardAddrAndExtraPayload(
 
 	// get extra payload
 	go func() {
+		count := 0
 		for newChannel := range channels {
+			if s.maxChannelsPerConn > 0 && count >= s.maxChannelsPerConn {
+				_ = newChannel.Reject(ssh.Prohibited, "too many channels")
+				continue
+			}
+			count++
 			// extraPayload will send to extraPayloadCh
 			go s.handleNewChannel(newChannel, extraPayloadCh)
 		}

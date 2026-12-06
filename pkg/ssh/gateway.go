@@ -20,6 +20,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -35,7 +36,9 @@ type Gateway struct {
 
 	peerServerListener *netpkg.InternalListener
 
-	sshConfig *ssh.ServerConfig
+	sshConfig          *ssh.ServerConfig
+	handshakeTimeout   time.Duration
+	maxChannelsPerConn int
 }
 
 func NewGateway(
@@ -95,11 +98,21 @@ func NewGateway(
 	if err != nil {
 		return nil, err
 	}
+	handshakeTimeout := time.Duration(cfg.HandshakeTimeout) * time.Second
+	if handshakeTimeout <= 0 {
+		handshakeTimeout = 10 * time.Second
+	}
+	maxChannelsPerConn := int(cfg.MaxChannelsPerConn)
+	if maxChannelsPerConn <= 0 {
+		maxChannelsPerConn = 16
+	}
 	return &Gateway{
 		bindPort:           cfg.BindPort,
 		ln:                 ln,
 		peerServerListener: peerServerListener,
 		sshConfig:          sshConfig,
+		handshakeTimeout:   handshakeTimeout,
+		maxChannelsPerConn: maxChannelsPerConn,
 	}, nil
 }
 
@@ -120,7 +133,7 @@ func (g *Gateway) Close() error {
 func (g *Gateway) handleConn(conn net.Conn) {
 	defer conn.Close()
 
-	ts, err := NewTunnelServer(conn, g.sshConfig, g.peerServerListener)
+	ts, err := NewTunnelServer(conn, g.sshConfig, g.peerServerListener, g.handshakeTimeout, g.maxChannelsPerConn)
 	if err != nil {
 		return
 	}

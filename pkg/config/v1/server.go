@@ -214,8 +214,16 @@ type SSHTunnelGateway struct {
 	PrivateKeyFile        string `json:"privateKeyFile,omitempty"`
 	AutoGenPrivateKeyPath string `json:"autoGenPrivateKeyPath,omitempty"`
 	AuthorizedKeysFile    string `json:"authorizedKeysFile,omitempty"`
+	// HandshakeTimeout specifies the SSH handshake timeout in seconds.
+	// By default, this value is 10.
+	HandshakeTimeout int64 `json:"handshakeTimeout,omitempty"`
+	// MaxChannelsPerConn specifies the maximum number of concurrently opened
+	// SSH channels per connection. By default, this value is 16.
+	MaxChannelsPerConn int64 `json:"maxChannelsPerConn,omitempty"`
 }
 
 func (c *SSHTunnelGateway) Complete() {
 	c.AutoGenPrivateKeyPath = util.EmptyOr(c.AutoGenPrivateKeyPath, "./.autogen_ssh_key")
+	c.HandshakeTimeout = util.EmptyOr(c.HandshakeTimeout, 10)
+	c.MaxChannelsPerConn = util.EmptyOr(c.MaxChannelsPerConn, 16)
 }
