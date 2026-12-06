@@ -97,6 +97,9 @@ func (r *Routers) Del(domain, location, httpUser string) {
 // It does not apply all-users, wildcard-domain, or catch-all-domain fallback.
 func (r *Routers) Get(host, path, httpUser string) (vr *Router, exist bool) {
 	host = strings.ToLower(host)
+	if len(host) > 253 {
+		return nil, false
+	}
 
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
@@ -138,16 +141,22 @@ func (r *Routers) getByRoute(host, path, httpUser string) (*Router, bool) {
 	}
 
 	hostSplit := strings.Split(host, ".")
+	if len(hostSplit) > 128 {
+		return nil, false
+	}
 	// Keep two-label hosts out of the wildcard walk, so example.com does not match *.com.
-	for len(hostSplit) >= 3 {
-		// Replace the leftmost remaining label with the wildcard marker.
-		hostSplit[0] = "*"
-		host = strings.Join(hostSplit, ".")
-		vr, ok = r.getExactOrAllUsersLocked(host, path, httpUser)
+	// Build suffixes from right to left once, then check most-specific first.
+	candidates := make([]string, 0, len(hostSplit))
+	suffix := hostSplit[len(hostSplit)-1]
+	for i := len(hostSplit) - 2; i >= 1; i-- {
+		suffix = hostSplit[i] + "." + suffix
+		candidates = append(candidates, "*."+suffix)
+	}
+	for i := len(candidates) - 1; i >= 0; i-- {
+		vr, ok = r.getExactOrAllUsersLocked(candidates[i], path, httpUser)
 		if ok {
 			return vr, true
 		}
-		hostSplit = hostSplit[1:]
 	}
 
 	// Finally, try to check if there is one proxy whose domain is "*", which means match all domains.

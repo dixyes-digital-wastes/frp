@@ -17,6 +17,7 @@ package vhost
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -254,4 +255,12 @@ func TestRoutersConcurrentGetByRouteAndAdd(t *testing.T) {
 	for err := range errCh {
 		require.NoError(t, err)
 	}
+}
+
+func TestGetByRouteRejectsOversizedHost(t *testing.T) {
+	routers := NewRouters()
+	host := strings.Repeat("a.", 200) + "example.com"
+
+	_, ok := routers.getByRoute(host, "/", "")
+	require.False(t, ok)
 }
