@@ -114,7 +114,7 @@ auth.method = "token"
 
 # auth.additionalScopes specifies additional scopes to include authentication information.
 # Optional values are HeartBeats, NewWorkConns.
-# auth.additionalScopes = ["HeartBeats", "NewWorkConns"]
+auth.additionalScopes = ["HeartBeats", "NewWorkConns"]
 
 # auth token
 auth.token = "12345678"
@@ -143,6 +143,11 @@ allowPorts = [
   { single = 3003 },
   { start = 4000, end = 50000 }
 ]
+
+# Reject tcp and udp proxies. These proxy types make the server listen on a
+# port chosen by the client. Set to true to serve only proxies that do not
+# create a client-controlled listener.
+disableRemotePortMapping = false
 
 # Max ports can be used for each client, default value is 0 means no limit
 maxPortsPerClient = 0
