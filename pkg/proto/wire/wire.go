@@ -60,6 +60,14 @@ func NewConn(rw io.ReadWriter) *Conn {
 	}
 }
 
+// SetMaxFramePayloadSize changes the frame limit for a connection. A zero
+// value is ignored.
+func (c *Conn) SetMaxFramePayloadSize(size uint32) {
+	if size > 0 {
+		c.maxFramePayloadSize = size
+	}
+}
+
 func (c *Conn) ReadFrame() (*Frame, error) {
 	header := make([]byte, 8)
 	if _, err := io.ReadFull(c.rw, header); err != nil {

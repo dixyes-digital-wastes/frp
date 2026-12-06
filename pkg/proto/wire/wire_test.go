@@ -261,3 +261,16 @@ func mustCryptoTranscriptPayloads(t *testing.T, hello ClientHello, serverHello S
 	require.NoError(t, err)
 	return clientHelloFrame.Payload, serverHelloFrame.Payload
 }
+
+func TestSetMaxFramePayloadSizeLimitsWrites(t *testing.T) {
+	var buf bytes.Buffer
+	conn := NewConn(&buf)
+	conn.SetMaxFramePayloadSize(4)
+
+	err := conn.WriteFrame(&Frame{Type: FrameTypeMessage, Payload: []byte("12345")})
+	require.ErrorContains(t, err, "exceeds limit")
+
+	conn.SetMaxFramePayloadSize(0)
+	err = conn.WriteFrame(&Frame{Type: FrameTypeMessage, Payload: []byte("12345")})
+	require.ErrorContains(t, err, "exceeds limit")
+}
