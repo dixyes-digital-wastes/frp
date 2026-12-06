@@ -26,8 +26,14 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
+)
+
+const (
+	httpPluginTimeout          = 10 * time.Second
+	maxHTTPPluginResponseBytes = 1 << 20 // 1 MiB
 )
 
 type httpPlugin struct {
@@ -38,24 +44,31 @@ type httpPlugin struct {
 }
 
 func NewHTTPPluginOptions(options v1.HTTPPluginOptions) Plugin {
-	url := fmt.Sprintf("%s%s", options.Addr, options.Path)
+	rawURL := fmt.Sprintf("%s%s", options.Addr, options.Path)
+	lowerURL := strings.ToLower(rawURL)
+	if !strings.HasPrefix(lowerURL, "https://") && !strings.HasPrefix(lowerURL, "http://") {
+		rawURL = "http://" + rawURL
+		lowerURL = "http://" + lowerURL
+	}
 
-	var client *http.Client
-	if strings.HasPrefix(url, "https://") {
-		tr := &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: !options.TLSVerifyEnabled()},
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if strings.HasPrefix(lowerURL, "https://") {
+		tr.TLSClientConfig = &tls.Config{
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: !options.TLSVerifyEnabled(),
 		}
-		client = &http.Client{Transport: tr}
-	} else {
-		client = &http.Client{}
+	}
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   httpPluginTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 
-	if !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://") {
-		url = "http://" + url
-	}
 	return &httpPlugin{
 		options: options,
-		url:     url,
+		url:     rawURL,
 		client:  client,
 	}
 }
@@ -78,6 +91,9 @@ func (p *httpPlugin) Handle(ctx context.Context, op string, content any) (*Respo
 	res.Content = reflect.New(reflect.TypeOf(content)).Interface()
 	if err := p.do(ctx, r, &res); err != nil {
 		return nil, nil, err
+	}
+	if !res.Reject && !res.Unchange && res.Content == nil {
+		return nil, nil, fmt.Errorf("plugin [%s] returned null content with unchange=false", p.options.Name)
 	}
 	return &res, res.Content, nil
 }
@@ -106,9 +122,12 @@ func (p *httpPlugin) do(ctx context.Context, r *Request, res *Response) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("do http request error code: %d", resp.StatusCode)
 	}
-	buf, err = io.ReadAll(resp.Body)
+	buf, err = io.ReadAll(io.LimitReader(resp.Body, maxHTTPPluginResponseBytes+1))
 	if err != nil {
 		return err
+	}
+	if len(buf) > maxHTTPPluginResponseBytes {
+		return fmt.Errorf("plugin response body exceeds %d bytes", maxHTTPPluginResponseBytes)
 	}
 	return json.Unmarshal(buf, res)
 }

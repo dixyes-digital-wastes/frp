@@ -19,10 +19,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/fatedier/frp/pkg/util/util"
 	"github.com/fatedier/frp/pkg/util/xlog"
 )
+
+const pluginRequestTimeout = 10 * time.Second
 
 type Manager struct {
 	loginPlugins       []Plugin
@@ -44,11 +47,12 @@ func NewManager() *Manager {
 	}
 }
 
-func newPluginRequestContext() (context.Context, *xlog.Logger) {
+func newPluginRequestContext() (context.Context, context.CancelFunc, *xlog.Logger) {
 	reqid, _ := util.RandID()
 	xl := xlog.New().AppendPrefix("reqid: " + reqid)
-	ctx := xlog.NewContext(context.Background(), xl)
-	return NewReqidContext(ctx, reqid), xl
+	ctx, cancel := context.WithTimeout(context.Background(), pluginRequestTimeout)
+	ctx = xlog.NewContext(ctx, xl)
+	return NewReqidContext(ctx, reqid), cancel, xl
 }
 
 type pluginErrorLogMode bool
@@ -85,7 +89,8 @@ func handleMutableContent[T any](
 		retContent any
 		err        error
 	)
-	ctx, xl := newPluginRequestContext()
+	ctx, cancel, xl := newPluginRequestContext()
+	defer cancel()
 
 	for _, p := range plugins {
 		res, retContent, err = p.Handle(ctx, op, *content)
@@ -97,9 +102,12 @@ func handleMutableContent[T any](
 			return nil, fmt.Errorf("%s", res.RejectReason)
 		}
 		if !res.Unchange {
-			// Preserve the existing Plugin contract: changed content must be *T.
-			// Buggy Plugin implementations still panic here, by design.
-			content = retContent.(*T)
+			nextContent, ok := retContent.(*T)
+			if !ok || nextContent == nil {
+				logPluginError(xl, p, op, fmt.Errorf("invalid plugin response content type %T", retContent), logMode)
+				return nil, errors.New("send " + op + " request to plugin error")
+			}
+			content = nextContent
 		}
 	}
 	return content, nil
@@ -140,7 +148,8 @@ func (m *Manager) CloseProxy(content *CloseProxyContent) error {
 	}
 
 	errs := make([]string, 0)
-	ctx, xl := newPluginRequestContext()
+	ctx, cancel, xl := newPluginRequestContext()
+	defer cancel()
 
 	for _, p := range m.closeProxyPlugins {
 		_, _, err := p.Handle(ctx, OpCloseProxy, *content)
