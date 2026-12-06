@@ -708,14 +708,21 @@ func (svr *Service) acceptConnection(ctx context.Context, conn net.Conn) (*accep
 	if isV2 {
 		wireProtocol = wire.ProtocolV2
 	}
+	if svr.cfg != nil {
+		if required := svr.cfg.Transport.RequireWireProtocol; required != "" && required != wireProtocol {
+			return nil, fmt.Errorf("wire protocol %s is not allowed, require %s", wireProtocol, required)
+		}
+	}
 
 	conn = netpkg.NewContextConn(ctx, checkedConn)
 	acceptedConn := &acceptedConnection{wireProtocol: wireProtocol}
 	if isV2 {
 		wireConn := wire.NewConn(conn)
+		wireConn.SetMaxFramePayloadSize(4 * 1024)
 		rw := msg.NewV2ReadWriterWithConn(wireConn)
 		acceptedConn.conn = msg.NewConn(conn, rw)
 		acceptedConn.firstMsg, err = acceptedConn.readFirstV2Msg(conn, wireConn)
+		wireConn.SetMaxFramePayloadSize(wire.DefaultMaxFramePayloadSize)
 	} else {
 		rw := msg.NewV1ReadWriter(conn)
 		acceptedConn.conn = msg.NewConn(conn, rw)
