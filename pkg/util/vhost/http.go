@@ -102,6 +102,7 @@ func NewHTTPReverseProxy(option HTTPReverseProxyOptions, vhostRouter *Routers) *
 		},
 		// Create a connection to one proxy routed by route policy.
 		Transport: &http.Transport{
+			DisableKeepAlives:     true,
 			ResponseHeaderTimeout: rp.responseHeaderTimeout,
 			IdleConnTimeout:       60 * time.Second,
 			MaxIdleConnsPerHost:   5,
