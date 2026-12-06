@@ -18,7 +18,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -120,6 +122,22 @@ func runServer(cfg *v1.ServerConfig) (err error) {
 	svr, err := server.NewService(cfg)
 	if err != nil {
 		return err
+	}
+	if cfgFile != "" {
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGHUP)
+		go func() {
+			for range sigCh {
+				reloaded, _, err := config.LoadServerConfig(cfgFile, strictConfigMode)
+				if err != nil {
+					log.Errorf("reload config failed: %v", err)
+					continue
+				}
+				if err := svr.ReloadAuth(&reloaded.Auth); err != nil {
+					log.Errorf("reload auth failed: %v", err)
+				}
+			}
+		}()
 	}
 	log.Infof("frps started successfully")
 	svr.Run(context.Background())

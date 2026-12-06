@@ -130,7 +130,8 @@ type Service struct {
 	sshTunnelGateway *ssh.Gateway
 
 	// Auth runtime and encryption materials
-	auth *auth.ServerAuth
+	auth   *auth.ServerAuth
+	authMu sync.RWMutex
 
 	tlsConfig *tls.Config
 
@@ -403,6 +404,26 @@ func NewService(cfg *v1.ServerConfig) (*Service, error) {
 	return svr, nil
 }
 
+func (svr *Service) currentAuth() *auth.ServerAuth {
+	svr.authMu.RLock()
+	defer svr.authMu.RUnlock()
+	return svr.auth
+}
+
+// ReloadAuth swaps the auth verifier used by new logins. Existing controls
+// keep their established keys and remain connected.
+func (svr *Service) ReloadAuth(cfg *v1.AuthServerConfig) error {
+	reloaded, err := auth.BuildServerAuth(cfg)
+	if err != nil {
+		return err
+	}
+	svr.authMu.Lock()
+	svr.auth = reloaded
+	svr.authMu.Unlock()
+	log.Infof("auth configuration reloaded")
+	return nil
+}
+
 // metricsCollectors reports which collectors should be started for cfg. The
 // in-memory collector only backs the dashboard API (webServer), while the
 // Prometheus collector needs a listener that serves /metrics: either the new
@@ -559,7 +580,7 @@ func (svr *Service) handleConnection(ctx context.Context, conn net.Conn, interna
 			controlConn := acceptedConn.conn
 			if !internal {
 				var controlRW io.ReadWriter
-				controlRW, err = acceptedConn.newControlReadWriter(conn, svr.auth.EncryptionKey())
+				controlRW, err = acceptedConn.newControlReadWriter(conn, svr.currentAuth().EncryptionKey())
 				if err == nil {
 					controlConn = acceptedConn.messageConnFor(controlRW)
 				}
