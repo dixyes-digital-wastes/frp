@@ -16,15 +16,19 @@ package tcpmux
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
+	libio "github.com/fatedier/golib/io"
 	libnet "github.com/fatedier/golib/net"
 
 	httppkg "github.com/fatedier/frp/pkg/util/http"
+	netpkg "github.com/fatedier/frp/pkg/util/net"
 	"github.com/fatedier/frp/pkg/util/util"
 	"github.com/fatedier/frp/pkg/util/vhost"
 )
@@ -50,7 +54,7 @@ func NewHTTPConnectTCPMuxer(listener net.Listener, passthrough bool, timeout tim
 	return ret, nil
 }
 
-func (muxer *HTTPConnectTCPMuxer) readHTTPConnectRequest(rd io.Reader) (host, httpUser, httpPwd string, err error) {
+func (muxer *HTTPConnectTCPMuxer) readHTTPConnectRequest(rd io.Reader) (host, httpUser, httpPwd string, leftover []byte, err error) {
 	const maxRequestSize = 64 << 10
 	bufioReader := bufio.NewReader(io.LimitReader(rd, maxRequestSize+1))
 
@@ -59,15 +63,35 @@ func (muxer *HTTPConnectTCPMuxer) readHTTPConnectRequest(rd io.Reader) (host, ht
 		return
 	}
 
-	if req.Method != "CONNECT" {
+	if req.Method != http.MethodConnect {
 		err = fmt.Errorf("connections to tcp vhost must be of method CONNECT")
 		return
 	}
+	if req.URL.Host == "" {
+		err = fmt.Errorf("CONNECT request must specify authority host")
+		return
+	}
+	if req.ContentLength > 0 || len(req.TransferEncoding) > 0 {
+		err = fmt.Errorf("CONNECT request must not contain a body")
+		return
+	}
+	if hostHdr := strings.TrimSpace(req.Header.Get("Host")); hostHdr != "" && !strings.EqualFold(hostHdr, req.URL.Host) {
+		err = fmt.Errorf("CONNECT Host header does not match request target")
+		return
+	}
 
-	host, _ = httppkg.CanonicalHost(req.Host)
+	host, err = httppkg.CanonicalHost(req.Host)
+	if err != nil || host == "" {
+		err = fmt.Errorf("invalid CONNECT target host")
+		return
+	}
 	proxyAuth := req.Header.Get("Proxy-Authorization")
 	if proxyAuth != "" {
 		httpUser, httpPwd, _ = httppkg.ParseBasicAuth(proxyAuth)
+	}
+	if n := bufioReader.Buffered(); n > 0 {
+		leftover, _ = bufioReader.Peek(n)
+		leftover = bytes.Clone(leftover)
 	}
 	return
 }
@@ -111,7 +135,7 @@ func (muxer *HTTPConnectTCPMuxer) getHostFromHTTPConnect(c net.Conn) (net.Conn, 
 	reqInfoMap := make(map[string]string, 0)
 	sc, rd := libnet.NewSharedConn(c)
 
-	host, httpUser, httpPwd, err := muxer.readHTTPConnectRequest(rd)
+	host, httpUser, httpPwd, leftover, err := muxer.readHTTPConnectRequest(rd)
 	if err != nil {
 		return nil, reqInfoMap, err
 	}
@@ -124,6 +148,9 @@ func (muxer *HTTPConnectTCPMuxer) getHostFromHTTPConnect(c net.Conn) (net.Conn, 
 	outConn := c
 	if muxer.passthrough {
 		outConn = sc
+	} else if len(leftover) > 0 {
+		rwc := libio.WrapReadWriteCloser(io.MultiReader(bytes.NewReader(leftover), c), c, c.Close)
+		outConn = netpkg.WrapReadWriteCloserToConn(rwc, c)
 	}
 	return outConn, reqInfoMap, nil
 }
