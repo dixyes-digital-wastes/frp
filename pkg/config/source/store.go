@@ -145,12 +145,11 @@ func (s *StoreSource) saveToFileUnlocked() error {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 
-	tmpPath := s.config.Path + ".tmp"
-
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(dir, filepath.Base(s.config.Path)+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("failed to create temp file: %w", err)
 	}
+	tmpPath := f.Name()
 
 	if _, err := f.Write(data); err != nil {
 		f.Close()

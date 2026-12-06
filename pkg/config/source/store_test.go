@@ -215,3 +215,23 @@ func TestStoreSource_LoadFromFile_UnknownFieldsAreIgnored(t *testing.T) {
 	require.NotNil(storeSource.GetProxy("proxy1"))
 	require.NotNil(storeSource.GetVisitor("visitor1"))
 }
+
+func TestStoreSource_SaveDoesNotFollowFixedTempSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires extra privileges on Windows")
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "store.json")
+	victim := filepath.Join(dir, "victim")
+	require.NoError(t, os.WriteFile(victim, []byte("keep"), 0o600))
+	require.NoError(t, os.Symlink(victim, path+".tmp"))
+
+	storeSource, err := NewStoreSource(StoreSourceConfig{Path: path})
+	require.NoError(t, err)
+	require.NoError(t, storeSource.AddProxy(mockProxy("proxy1")))
+
+	content, err := os.ReadFile(victim)
+	require.NoError(t, err)
+	require.Equal(t, "keep", string(content))
+}
