@@ -64,6 +64,9 @@ type WebServerConfig struct {
 	AssetsDir string `json:"assetsDir,omitempty"`
 	// Enable golang pprof handlers.
 	PprofEnable bool `json:"pprofEnable,omitempty"`
+	// EnableConfigAPI enables GET and PUT /api/config on frpc. It is disabled
+	// by default because the response can contain credentials.
+	EnableConfigAPI bool `json:"enableConfigAPI,omitempty"`
 	// Enable TLS if TLSConfig is not nil.
 	TLS *TLSConfig `json:"tls,omitempty"`
 }
