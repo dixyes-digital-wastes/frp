@@ -51,7 +51,13 @@ func (authMid *HTTPAuthMiddleware) Middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		} else {
 			if authMid.authFailDelay > 0 {
-				time.Sleep(authMid.authFailDelay)
+				timer := time.NewTimer(authMid.authFailDelay)
+				select {
+				case <-timer.C:
+				case <-r.Context().Done():
+					timer.Stop()
+					return
+				}
 			}
 			w.Header().Set("WWW-Authenticate", `Basic realm="Restricted"`)
 			http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)

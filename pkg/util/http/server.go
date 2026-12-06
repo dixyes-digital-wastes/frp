@@ -16,9 +16,12 @@ package http
 
 import (
 	"crypto/tls"
+	"crypto/x509"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/pprof"
+	"os"
 	"strconv"
 	"time"
 
@@ -66,10 +69,13 @@ func newServer(bindAddr string, port int, user, password string, tlsConfig *v1.T
 
 	router := mux.NewRouter()
 	hs := &http.Server{
-		Addr:         addr,
-		Handler:      securityHandler(router),
-		ReadTimeout:  defaultReadTimeout,
-		WriteTimeout: defaultWriteTimeout,
+		Addr:              addr,
+		Handler:           securityHandlerForAddr(router, bindAddr),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       defaultReadTimeout,
+		WriteTimeout:      defaultWriteTimeout,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 	s := &Server{
 		addr:   addr,
@@ -82,7 +88,20 @@ func newServer(bindAddr string, port int, user, password string, tlsConfig *v1.T
 			return nil, err
 		}
 		s.tlsCfg = &tls.Config{
+			MinVersion:   tls.VersionTLS12,
 			Certificates: []tls.Certificate{cert},
+		}
+		if tlsConfig.TrustedCaFile != "" {
+			caPEM, err := os.ReadFile(tlsConfig.TrustedCaFile)
+			if err != nil {
+				return nil, fmt.Errorf("read trusted CA file: %w", err)
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(caPEM) {
+				return nil, fmt.Errorf("failed to parse trusted CA certificate from %s", tlsConfig.TrustedCaFile)
+			}
+			s.tlsCfg.ClientCAs = pool
+			s.tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
 		}
 	}
 	s.authMiddleware = netpkg.NewHTTPAuthMiddleware(user, password).SetAuthFailDelay(200 * time.Millisecond).Middleware
@@ -133,9 +152,12 @@ func (s *Server) RouteRegister(register func(helper *RouterRegisterHelper)) {
 func (s *Server) registerPprofHandlers() {
 	pprofRouter := s.router.NewRoute().Subrouter()
 	pprofRouter.Use(s.authMiddleware)
-	pprofRouter.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	pprofRouter.Use(NewRequestLogger)
+	pprofRouter.HandleFunc("/debug/pprof/", pprof.Index)
 	pprofRouter.HandleFunc("/debug/pprof/profile", pprof.Profile)
 	pprofRouter.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 	pprofRouter.HandleFunc("/debug/pprof/trace", pprof.Trace)
-	pprofRouter.PathPrefix("/debug/pprof/").HandlerFunc(pprof.Index)
+	for _, name := range []string{"allocs", "block", "goroutine", "heap", "mutex", "threadcreate"} {
+		pprofRouter.Handle("/debug/pprof/"+name, pprof.Handler(name))
+	}
 }
