@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,8 +74,26 @@ func DetectLegacyINIFormat(content []byte) bool {
 	return false
 }
 
+const maxConfigFileBytes = 4 << 20 // 4 MiB
+
+func readConfigFileBounded(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxConfigFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxConfigFileBytes {
+		return nil, fmt.Errorf("config file %s exceeds maximum size of %d bytes", path, maxConfigFileBytes)
+	}
+	return b, nil
+}
+
 func DetectLegacyINIFormatFromFile(path string) bool {
-	b, err := os.ReadFile(path)
+	b, err := readConfigFileBounded(path)
 	if err != nil {
 		return false
 	}
@@ -98,7 +117,7 @@ func RenderWithTemplate(in []byte, values *Values) ([]byte, error) {
 }
 
 func LoadFileContentWithTemplate(path string, values *Values) ([]byte, error) {
-	b, err := os.ReadFile(path)
+	b, err := readConfigFileBounded(path)
 	if err != nil {
 		return nil, err
 	}

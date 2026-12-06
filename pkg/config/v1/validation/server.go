@@ -40,8 +40,19 @@ func (v *ConfigValidator) ValidateServerConfig(c *v1.ServerConfig) (Warning, err
 		!lo.Contains(c.Auth.AdditionalScopes, v1.AuthScopeNewWorkConns) {
 		warnings = AppendError(warnings, fmt.Errorf("auth.additionalScopes should include NewWorkConns for token auth"))
 	}
-	if c.Auth.Method == v1.AuthMethodOIDC && c.Auth.OIDC.Audience == "" {
-		errs = AppendError(errs, fmt.Errorf("auth.oidc.audience is required"))
+	if c.Auth.Method == v1.AuthMethodOIDC {
+		if c.Auth.OIDC.Audience == "" {
+			errs = AppendError(errs, fmt.Errorf("auth.oidc.audience is required"))
+		}
+		if c.Auth.OIDC.Issuer == "" {
+			errs = AppendError(errs, fmt.Errorf("auth.oidc.issuer is required"))
+		}
+		if c.Auth.OIDC.SkipExpiryCheck {
+			warnings = AppendError(warnings, fmt.Errorf("auth.oidc.skipExpiryCheck disables token expiration checks"))
+		}
+		if c.Auth.OIDC.SkipIssuerCheck {
+			warnings = AppendError(warnings, fmt.Errorf("auth.oidc.skipIssuerCheck disables issuer verification"))
+		}
 	}
 
 	errs = AppendError(errs, v.validateAuthTokenSource(c.Auth.Token, c.Auth.TokenSource))
@@ -72,14 +83,38 @@ func (v *ConfigValidator) ValidateServerConfig(c *v1.ServerConfig) (Warning, err
 	errs = AppendError(errs, ValidatePort(c.VhostHTTPPort, "vhostHTTPPort"))
 	errs = AppendError(errs, ValidatePort(c.VhostHTTPSPort, "vhostHTTPSPort"))
 	errs = AppendError(errs, ValidatePort(c.TCPMuxHTTPConnectPort, "tcpMuxHTTPConnectPort"))
+	errs = AppendError(errs, ValidatePort(c.SSHTunnelGateway.BindPort, "sshTunnelGateway.bindPort"))
+	if c.SSHTunnelGateway.HandshakeTimeout < 0 {
+		errs = AppendError(errs, fmt.Errorf("invalid sshTunnelGateway.handshakeTimeout, must be non-negative"))
+	}
+	if c.SSHTunnelGateway.MaxChannelsPerConn < 0 {
+		errs = AppendError(errs, fmt.Errorf("invalid sshTunnelGateway.maxChannelsPerConn, must be non-negative"))
+	}
+	for _, r := range c.AllowPorts {
+		if r.Single > 0 {
+			if r.Single > 65535 {
+				errs = AppendError(errs, fmt.Errorf("invalid allowPorts single port %d, must be between 1 and 65535", r.Single))
+			}
+		} else if r.Start != 0 || r.End != 0 {
+			if r.Start <= 0 || r.End <= 0 || r.Start > 65535 || r.End > 65535 || r.Start > r.End {
+				errs = AppendError(errs, fmt.Errorf("invalid allowPorts range %d-%d, must satisfy 1 <= start <= end <= 65535", r.Start, r.End))
+			}
+		} else {
+			errs = AppendError(errs, fmt.Errorf("invalid allowPorts entry: single or start/end must be set"))
+		}
+	}
 	if c.Transport.MaxPoolCount < 0 {
 		errs = AppendError(errs, fmt.Errorf("invalid transport.maxPoolCount, must be non-negative"))
 	}
 	if c.Transport.MaxConnections < 0 {
 		errs = AppendError(errs, fmt.Errorf("invalid transport.maxConnections, must be non-negative"))
+	} else if c.Transport.MaxConnections > 1000000 {
+		errs = AppendError(errs, fmt.Errorf("invalid transport.maxConnections, must be <= 1000000"))
 	}
 	if c.Transport.MaxLoginRate < 0 {
 		errs = AppendError(errs, fmt.Errorf("invalid transport.maxLoginRate, must be non-negative"))
+	} else if c.Transport.MaxLoginRate > 100000 {
+		errs = AppendError(errs, fmt.Errorf("invalid transport.maxLoginRate, must be <= 100000"))
 	}
 	if c.Transport.RequireWireProtocol != "" &&
 		c.Transport.RequireWireProtocol != wire.ProtocolV1 &&
@@ -88,6 +123,26 @@ func (v *ConfigValidator) ValidateServerConfig(c *v1.ServerConfig) (Warning, err
 	}
 	if c.MaxProxiesPerClient < 0 {
 		errs = AppendError(errs, fmt.Errorf("invalid maxProxiesPerClient, must be non-negative"))
+	} else if c.MaxProxiesPerClient > 100000 {
+		errs = AppendError(errs, fmt.Errorf("invalid maxProxiesPerClient, must be <= 100000"))
+	}
+	if c.MaxPortsPerClient < 0 {
+		errs = AppendError(errs, fmt.Errorf("invalid maxPortsPerClient, must be non-negative"))
+	}
+	if c.UserConnTimeout < 0 {
+		errs = AppendError(errs, fmt.Errorf("invalid userConnTimeout, must be non-negative"))
+	}
+	if c.VhostHTTPTimeout < 0 {
+		errs = AppendError(errs, fmt.Errorf("invalid vhostHTTPTimeout, must be non-negative"))
+	}
+	if c.UDPPacketSize < 0 {
+		errs = AppendError(errs, fmt.Errorf("invalid udpPacketSize, must be non-negative"))
+	}
+	if c.NatHoleAnalysisDataReserveHours < 0 {
+		errs = AppendError(errs, fmt.Errorf("invalid natHoleAnalysisDataReserveHours, must be non-negative"))
+	}
+	if c.Transport.QUIC.KeepalivePeriod < 0 || c.Transport.QUIC.MaxIdleTimeout < 0 || c.Transport.QUIC.MaxIncomingStreams < 0 {
+		errs = AppendError(errs, fmt.Errorf("invalid transport.quic values, must be non-negative"))
 	}
 
 	for _, p := range c.HTTPPlugins {

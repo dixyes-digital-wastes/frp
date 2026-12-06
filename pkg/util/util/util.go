@@ -64,6 +64,8 @@ func CanonicalAddr(host string, port int) (addr string) {
 	return
 }
 
+const maxRangeNumbersCount = 65536
+
 func ParseRangeNumbers(rangeStr string) (numbers []int64, err error) {
 	rangeStr = strings.TrimSpace(rangeStr)
 	numbers = make([]int64, 0)
@@ -82,6 +84,10 @@ func ParseRangeNumbers(rangeStr string) (numbers []int64, err error) {
 				err = fmt.Errorf("range number is invalid, %v", errRet)
 				return
 			}
+			if len(numbers)+1 > maxRangeNumbersCount {
+				err = fmt.Errorf("range numbers exceed maximum count %d", maxRangeNumbersCount)
+				return
+			}
 			numbers = append(numbers, singleNum)
 		case 2:
 			// range numbers
@@ -97,6 +103,11 @@ func ParseRangeNumbers(rangeStr string) (numbers []int64, err error) {
 			}
 			if maxValue < minValue {
 				err = fmt.Errorf("range number is invalid")
+				return
+			}
+			span := uint64(maxValue) - uint64(minValue) + 1
+			if span > uint64(maxRangeNumbersCount) || uint64(len(numbers))+span > uint64(maxRangeNumbersCount) {
+				err = fmt.Errorf("range numbers exceed maximum count %d", maxRangeNumbersCount)
 				return
 			}
 			for i := minValue; i <= maxValue; i++ {

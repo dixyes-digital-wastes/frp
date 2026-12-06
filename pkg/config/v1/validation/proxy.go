@@ -151,14 +151,26 @@ func validateDomainConfigForClient(c *v1.DomainConfig) error {
 	return nil
 }
 
+const (
+	maxCustomDomainsPerProxy = 64
+	maxLocationsPerProxy     = 64
+)
+
 func validateDomainConfigForServer(c *v1.DomainConfig, s *v1.ServerConfig) error {
-	subDomainHost := strings.ToLower(s.SubDomainHost)
+	if len(c.CustomDomains) > maxCustomDomainsPerProxy {
+		return fmt.Errorf("too many custom domains (max %d)", maxCustomDomainsPerProxy)
+	}
+	subDomainHost := strings.TrimSuffix(strings.ToLower(s.SubDomainHost), ".")
 	for _, domain := range c.CustomDomains {
-		canonicalDomain := strings.ToLower(domain)
-		if subDomainHost != "" && len(strings.Split(subDomainHost, ".")) < len(strings.Split(canonicalDomain, ".")) {
-			if strings.HasSuffix(canonicalDomain, "."+subDomainHost) {
-				return fmt.Errorf("custom domain [%s] should not belong to subdomain host [%s]", domain, s.SubDomainHost)
-			}
+		canonicalDomain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
+		if canonicalDomain == "" || len(canonicalDomain) > 253 {
+			return fmt.Errorf("custom domain [%s] is invalid", domain)
+		}
+		if canonicalDomain == "*" {
+			return errors.New("catch-all custom domain '*' is not allowed")
+		}
+		if subDomainHost != "" && (canonicalDomain == subDomainHost || strings.HasSuffix(canonicalDomain, "."+subDomainHost)) {
+			return fmt.Errorf("custom domain [%s] should not belong to subdomain host [%s]", domain, s.SubDomainHost)
 		}
 	}
 
@@ -295,6 +307,9 @@ func validateHTTPProxyConfigForServer(c *v1.HTTPProxyConfig, s *v1.ServerConfig)
 	if s.VhostHTTPPort == 0 {
 		return fmt.Errorf("type [http] not supported when vhost http port is not set")
 	}
+	if len(c.Locations) > maxLocationsPerProxy {
+		return fmt.Errorf("too many locations (max %d)", maxLocationsPerProxy)
+	}
 
 	return validateDomainConfigForServer(&c.DomainConfig, s)
 }
@@ -312,6 +327,9 @@ func validateSTCPProxyConfigForServer(c *v1.STCPProxyConfig, s *v1.ServerConfig)
 }
 
 func validateXTCPProxyConfigForServer(c *v1.XTCPProxyConfig, s *v1.ServerConfig) error {
+	if s.DisableXTCP {
+		return errors.New("xtcp proxy is disabled on this server")
+	}
 	return nil
 }
 
