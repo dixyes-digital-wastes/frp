@@ -19,12 +19,18 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sync"
 
 	"github.com/fatedier/frp/pkg/util/log"
 	"github.com/fatedier/frp/pkg/util/version"
 )
 
 var NotFoundPagePath = ""
+
+var (
+	notFoundPageOnce sync.Once
+	notFoundPage     []byte
+)
 
 const (
 	NotFound = `<!DOCTYPE html>
@@ -51,20 +57,19 @@ Please try again later.</p>
 )
 
 func getNotFoundPageContent() []byte {
-	var (
-		buf []byte
-		err error
-	)
-	if NotFoundPagePath != "" {
-		buf, err = os.ReadFile(NotFoundPagePath)
+	notFoundPageOnce.Do(func() {
+		notFoundPage = []byte(NotFound)
+		if NotFoundPagePath == "" {
+			return
+		}
+		buf, err := os.ReadFile(NotFoundPagePath)
 		if err != nil {
 			log.Warnf("read custom 404 page error: %v", err)
-			buf = []byte(NotFound)
+			return
 		}
-	} else {
-		buf = []byte(NotFound)
-	}
-	return buf
+		notFoundPage = buf
+	})
+	return notFoundPage
 }
 
 func NotFoundResponse() *http.Response {
