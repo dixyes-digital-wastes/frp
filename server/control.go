@@ -209,7 +209,7 @@ func (cm *ControlManager) Activate(ctl *Control) (bool, error) {
 	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
 		remoteAddr = host
 	}
-	_, conflict := cm.registry.RegisterWithControlID(
+	cm.registry.RegisterWithControlID(
 		loginMsg.User,
 		loginMsg.ClientID,
 		ctl.runID,
@@ -219,10 +219,6 @@ func (cm *ControlManager) Activate(ctl *Control) (bool, error) {
 		ctl.sessionCtx.WireProtocol,
 		uint64(entry.id),
 	)
-	if conflict {
-		return true, fmt.Errorf("client_id [%s] for user [%s] is already online", loginMsg.ClientID, loginMsg.User)
-	}
-
 	entry.registryOnline = true
 	entry.registryControlID = entry.id
 	ctl.activated = true
