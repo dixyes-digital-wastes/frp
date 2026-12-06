@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ func TestTokenAuthTimestampWindow(t *testing.T) {
 		}
 	}
 
-	for _, ts := range []int64{0, now - 3600, now + 3600} {
+	for _, ts := range []int64{0, -1, math.MinInt64, now - 3600, now + 3600, 1000000000000, math.MaxInt64} {
 		if err := verifier.VerifyLogin(loginAt(ts)); err == nil {
 			t.Fatalf("timestamp %d was accepted", ts)
 		}

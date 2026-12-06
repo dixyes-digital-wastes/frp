@@ -106,11 +106,9 @@ func verifyAuthTimestamp(timestamp int64) error {
 	if timestamp <= 0 {
 		return fmt.Errorf("invalid authentication timestamp")
 	}
-	skew := time.Since(time.Unix(timestamp, 0))
-	if skew < 0 {
-		skew = -skew
-	}
-	if skew > maxAuthTimestampSkew {
+	now := time.Now().Unix()
+	maxSkewSeconds := int64(maxAuthTimestampSkew / time.Second)
+	if timestamp < now-maxSkewSeconds || timestamp > now+maxSkewSeconds {
 		return fmt.Errorf("authentication timestamp is outside the allowed window")
 	}
 	return nil
