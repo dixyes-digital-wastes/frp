@@ -762,7 +762,7 @@ func (svr *Service) acceptConnection(ctx context.Context, conn net.Conn, interna
 	acceptedConn := &acceptedConnection{wireProtocol: wireProtocol}
 	if isV2 {
 		wireConn := wire.NewConn(conn)
-		wireConn.SetMaxFramePayloadSize(4 * 1024)
+		wireConn.SetMaxFramePayloadSize(16 * 1024)
 		rw := msg.NewV2ReadWriterWithConn(wireConn)
 		acceptedConn.conn = msg.NewConn(conn, rw)
 		acceptedConn.firstMsg, err = acceptedConn.readFirstV2Msg(conn, wireConn)

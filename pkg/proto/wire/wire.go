@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"slices"
 
@@ -61,11 +62,15 @@ func NewConn(rw io.ReadWriter) *Conn {
 }
 
 // SetMaxFramePayloadSize changes the frame limit for a connection. A zero
-// value is ignored.
+// value is ignored and values above math.MaxInt32 are clamped.
 func (c *Conn) SetMaxFramePayloadSize(size uint32) {
-	if size > 0 {
-		c.maxFramePayloadSize = size
+	if size == 0 {
+		return
 	}
+	if size > math.MaxInt32 {
+		size = math.MaxInt32
+	}
+	c.maxFramePayloadSize = size
 }
 
 func (c *Conn) ReadFrame() (*Frame, error) {
@@ -99,7 +104,7 @@ func (c *Conn) WriteFrame(f *Frame) error {
 	if f.Flags != 0 {
 		return fmt.Errorf("unsupported frame flags: %d", f.Flags)
 	}
-	if len(f.Payload) > int(c.maxFramePayloadSize) {
+	if uint64(len(f.Payload)) > uint64(c.maxFramePayloadSize) {
 		return fmt.Errorf("frame payload length %d exceeds limit %d", len(f.Payload), c.maxFramePayloadSize)
 	}
 
