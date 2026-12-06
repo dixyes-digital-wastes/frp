@@ -375,7 +375,8 @@ type SessionContext struct {
 	Conn *msg.Conn
 	// A mux session carries exactly one control. Close it when the control is
 	// replaced or exits fatally to release all remaining streams and work connections.
-	Session io.Closer
+	Session  io.Closer
+	Internal bool
 	// login message
 	LoginMsg *msg.Login
 	// server configuration

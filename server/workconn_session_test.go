@@ -84,3 +84,28 @@ func TestWorkConnBoundToControlSession(t *testing.T) {
 		})
 	}
 }
+
+func TestExternalWorkConnCannotHijackInternalControl(t *testing.T) {
+	t.Parallel()
+	svr := newControlTestService(t)
+
+	conn := newCountingCloseConn()
+	ctlConn := msg.NewConn(conn, msg.NewV1ReadWriter(conn))
+	loginMsg := &msg.Login{
+		RunID: "ssh-internal-run",
+	}
+	loginMsg.ClientSpec.AlwaysAuthPass = true
+	ctl, err := svr.RegisterControl(ctlConn, loginMsg, true, wire.ProtocolV1, "", nil)
+	require.NoError(t, err)
+	require.NoError(t, svr.completeControlLogin(ctl, func() error { return nil }))
+	t.Cleanup(func() {
+		_ = ctl.Close()
+		waitForControlDone(t, ctl)
+	})
+
+	workRaw := newCountingCloseConn()
+	workConn := msg.NewConn(workRaw, msg.NewV1ReadWriter(workRaw))
+	err = svr.RegisterWorkConn(workConn, &msg.NewWorkConn{RunID: "ssh-internal-run"}, wire.ProtocolV1, false, nil)
+	require.ErrorContains(t, err, "no client control found")
+	require.Empty(t, ctl.workConnCh)
+}

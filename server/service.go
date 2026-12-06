@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fatedier/golib/crypto"
@@ -35,7 +36,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	quic "github.com/quic-go/quic-go"
 	"github.com/samber/lo"
-	"golang.org/x/time/rate"
 
 	"github.com/fatedier/frp/pkg/auth"
 	v1 "github.com/fatedier/frp/pkg/config/v1"
@@ -90,8 +90,8 @@ type Service struct {
 	listener net.Listener
 	// Bound concurrent client connections.
 	connSem chan struct{}
-	// Bound pre-auth connection acceptance across all listeners.
-	loginLimiter *rate.Limiter
+	// Bound login rate per client IP (IPv4 /32, IPv6 /64).
+	loginLimiter *ipRateLimiter
 
 	// Accept connections using kcp
 	kcpListener net.Listener
@@ -199,11 +199,7 @@ func NewService(cfg *v1.ServerConfig) (*Service, error) {
 		svr.connSem = make(chan struct{}, cfg.Transport.MaxConnections)
 	}
 	if cfg.Transport.MaxLoginRate > 0 {
-		burst := int(cfg.Transport.MaxLoginRate * 2)
-		if burst < 10 {
-			burst = 10
-		}
-		svr.loginLimiter = rate.NewLimiter(rate.Limit(cfg.Transport.MaxLoginRate), burst)
+		svr.loginLimiter = newIPRateLimiter(cfg.Transport.MaxLoginRate)
 	}
 
 	// Create tcpmux httpconnect multiplexer.
@@ -575,12 +571,23 @@ func (svr *Service) closeResources() {
 }
 
 func (svr *Service) handleConnection(ctx context.Context, conn net.Conn, internal bool, session io.Closer) {
+	svr.handleConnectionWithSession(ctx, conn, internal, session, nil, false)
+}
+
+func (svr *Service) handleConnectionWithSession(
+	ctx context.Context,
+	conn net.Conn,
+	internal bool,
+	session io.Closer,
+	sessionAuthed *atomic.Bool,
+	isFirstStream bool,
+) {
 	xl := xlog.FromContextSafe(ctx)
-	if !internal && svr.loginLimiter != nil && !svr.loginLimiter.Allow() {
-		xl.Warnf("login rate limit exceeded from %s", conn.RemoteAddr().String())
-		conn.Close()
-		return
-	}
+	defer func() {
+		if isFirstStream && session != nil && sessionAuthed != nil && !sessionAuthed.Load() {
+			_ = session.Close()
+		}
+	}()
 
 	acceptedConn, err := svr.acceptConnection(ctx, conn)
 	if err != nil {
@@ -592,6 +599,11 @@ func (svr *Service) handleConnection(ctx context.Context, conn net.Conn, interna
 
 	switch m := acceptedConn.firstMsg.(type) {
 	case *msg.Login:
+		if (!internal || !m.ClientSpec.AlwaysAuthPass) && svr.loginLimiter != nil && !svr.loginLimiter.Allow(conn.RemoteAddr()) {
+			xl.Warnf("login rate limit exceeded from %s", conn.RemoteAddr().String())
+			conn.Close()
+			return
+		}
 		// server plugin hook
 		content := &plugin.LoginContent{
 			Login:         *m,
@@ -649,31 +661,41 @@ func (svr *Service) handleConnection(ctx context.Context, conn net.Conn, interna
 			_ = ctl.Close()
 			return
 		}
+		if sessionAuthed != nil {
+			sessionAuthed.Store(true)
+		}
 	case *msg.NewWorkConn:
-		if err := svr.RegisterWorkConn(
+		if err := svr.registerWorkConn(
 			acceptedConn.conn,
 			m,
 			acceptedConn.wireProtocol,
 			acceptedConn.clientHelloPresent,
 			session,
+			internal,
 		); err != nil {
-			_ = acceptedConn.conn.WriteMsg(&msg.StartWorkConn{
-				Error: util.GenerateResponseErrorString("invalid NewWorkConn", err, lo.FromPtr(svr.cfg.DetailedErrorsToClient)),
+			_ = writeWithDeadline(conn, connWriteTimeout, func() error {
+				return acceptedConn.conn.WriteMsg(&msg.StartWorkConn{
+					Error: util.GenerateResponseErrorString("invalid NewWorkConn", err, lo.FromPtr(svr.cfg.DetailedErrorsToClient)),
+				})
 			})
 			conn.Close()
 		}
 	case *msg.NewVisitorConn:
 		if err = svr.RegisterVisitorConn(conn, m, acceptedConn.wireProtocol); err != nil {
 			xl.Warnf("register visitor conn error: %v", err)
-			_ = acceptedConn.conn.WriteMsg(&msg.NewVisitorConnResp{
-				ProxyName: m.ProxyName,
-				Error:     util.GenerateResponseErrorString("register visitor conn error", err, lo.FromPtr(svr.cfg.DetailedErrorsToClient)),
+			_ = writeWithDeadline(conn, connWriteTimeout, func() error {
+				return acceptedConn.conn.WriteMsg(&msg.NewVisitorConnResp{
+					ProxyName: m.ProxyName,
+					Error:     util.GenerateResponseErrorString("register visitor conn error", err, lo.FromPtr(svr.cfg.DetailedErrorsToClient)),
+				})
 			})
 			conn.Close()
 		} else {
-			_ = acceptedConn.conn.WriteMsg(&msg.NewVisitorConnResp{
-				ProxyName: m.ProxyName,
-				Error:     "",
+			_ = writeWithDeadline(conn, connWriteTimeout, func() error {
+				return acceptedConn.conn.WriteMsg(&msg.NewVisitorConnResp{
+					ProxyName: m.ProxyName,
+					Error:     "",
+				})
 			})
 		}
 	default:
@@ -830,12 +852,26 @@ func (ac *acceptedConnection) handleClientHello(conn net.Conn, wireConn *wire.Co
 // HandleListener accepts connections from client and call handleConnection to handle them.
 // If internal is true, it means that this listener is used for internal communication like ssh tunnel gateway.
 // TODO(fatedier): Pass some parameters of listener/connection through context to avoid passing too many parameters.
+type quicSessionCloser struct {
+	conn *quic.Conn
+}
+
+func (q *quicSessionCloser) Close() error {
+	if q == nil || q.conn == nil {
+		return nil
+	}
+	return q.conn.CloseWithError(0, "")
+}
+
 func (svr *Service) HandleListener(l net.Listener, internal bool) {
 	// Listen for incoming connections from client.
 	for {
 		c, err := l.Accept()
 		if err != nil {
-			if errors.Is(err, net.ErrClosed) || svr.ctx.Err() != nil {
+			if errors.Is(err, net.ErrClosed) ||
+				errors.Is(err, netpkg.ErrWebsocketListenerClosed) ||
+				errors.Is(err, netpkg.ErrKCPListenerClosed) ||
+				svr.ctx.Err() != nil {
 				return
 			}
 			log.Warnf("accept connection error: %v", err)
@@ -846,42 +882,55 @@ func (svr *Service) HandleListener(l net.Listener, internal bool) {
 			}
 			continue
 		}
+		if !internal && svr.connSem != nil {
+			select {
+			case svr.connSem <- struct{}{}:
+			default:
+				log.Warnf("max connections limit (%d) reached, dropping connection from %s", svr.cfg.Transport.MaxConnections, c.RemoteAddr().String())
+				c.Close()
+				continue
+			}
+		}
+
 		// inject xlog object into net.Conn context
 		xl := xlog.New()
 		ctx := context.Background()
 
 		c = netpkg.NewContextConn(xlog.NewContext(ctx, xl), c)
 
-		if !internal {
-			log.Tracef("start check TLS connection...")
-			originConn := c
-			forceTLS := svr.cfg.Transport.TLS.Force
-			var isTLS, custom bool
-			c, isTLS, custom, err = netpkg.CheckAndEnableTLSServerConnWithTimeout(c, svr.tlsConfig, forceTLS, connReadTimeout)
-			if err != nil {
-				log.Warnf("checkAndEnableTLSServerConnWithTimeout error: %v", err)
-				originConn.Close()
-				continue
-			}
-			log.Tracef("check TLS connection success, isTLS: %v custom: %v internal: %v", isTLS, custom, internal)
-		}
-
-		if svr.connSem != nil {
-			select {
-			case svr.connSem <- struct{}{}:
-			case <-svr.ctx.Done():
-				c.Close()
-				return
-			}
-		}
-
-		// Start a new goroutine to handle connection.
+		// Start a new goroutine to handle connection (including TLS peek/handshake
+		// so a slow peer never stalls the accept loop).
 		go func(ctx context.Context, frpConn net.Conn) {
 			defer func() {
-				if svr.connSem != nil {
+				if !internal && svr.connSem != nil {
 					<-svr.connSem
 				}
 			}()
+			if !internal {
+				log.Tracef("start check TLS connection...")
+				originConn := frpConn
+				forceTLS := svr.cfg.Transport.TLS.Force
+				var isTLS, custom bool
+				var err error
+				frpConn, isTLS, custom, err = netpkg.CheckAndEnableTLSServerConnWithTimeout(frpConn, svr.tlsConfig, forceTLS, connReadTimeout)
+				if err != nil {
+					log.Warnf("checkAndEnableTLSServerConnWithTimeout error: %v", err)
+					originConn.Close()
+					return
+				}
+				if tlsConn, ok := frpConn.(*tls.Conn); ok {
+					hsCtx, cancel := context.WithTimeout(svr.ctx, connReadTimeout)
+					err = tlsConn.HandshakeContext(hsCtx)
+					cancel()
+					if err != nil {
+						log.Warnf("tls handshake error: %v", err)
+						frpConn.Close()
+						return
+					}
+				}
+				log.Tracef("check TLS connection success, isTLS: %v custom: %v internal: %v", isTLS, custom, internal)
+			}
+
 			if lo.FromPtr(svr.cfg.Transport.TCPMux) && !internal {
 				fmuxCfg := fmux.DefaultConfig()
 				fmuxCfg.KeepAliveInterval = time.Duration(svr.cfg.Transport.TCPMuxKeepaliveInterval) * time.Second
@@ -900,15 +949,22 @@ func (svr *Service) HandleListener(l net.Listener, internal bool) {
 				// the deadline must be set on the underlying connection.
 				_ = frpConn.SetReadDeadline(time.Now().Add(connReadTimeout))
 				firstStream := true
+				var sessionAuthed atomic.Bool
 				streamSem := make(chan struct{}, 64)
 				for {
 					stream, err := session.AcceptStream()
 					if firstStream {
 						_ = frpConn.SetReadDeadline(time.Time{})
-						firstStream = false
 					}
 					if err != nil {
 						log.Debugf("accept new mux stream error: %v", err)
+						session.Close()
+						return
+					}
+					isFirst := firstStream
+					firstStream = false
+					if !isFirst && !sessionAuthed.Load() {
+						stream.Close()
 						session.Close()
 						return
 					}
@@ -916,12 +972,16 @@ func (svr *Service) HandleListener(l net.Listener, internal bool) {
 					case streamSem <- struct{}{}:
 					default:
 						stream.Close()
+						if isFirst {
+							session.Close()
+							return
+						}
 						continue
 					}
-					go func() {
+					go func(first bool) {
 						defer func() { <-streamSem }()
-						svr.handleConnection(ctx, stream, internal, session)
-					}()
+						svr.handleConnectionWithSession(ctx, stream, internal, session, &sessionAuthed, first)
+					}(isFirst)
 				}
 			} else {
 				svr.handleConnection(ctx, frpConn, internal, nil)
@@ -933,23 +993,82 @@ func (svr *Service) HandleListener(l net.Listener, internal bool) {
 func (svr *Service) HandleQUICListener(l *quic.Listener) {
 	// Listen for incoming connections from client.
 	for {
-		c, err := l.Accept(context.Background())
+		c, err := l.Accept(svr.ctx)
 		if err != nil {
-			log.Warnf("quic listener for incoming connections from client closed")
-			return
+			if svr.ctx.Err() != nil || errors.Is(err, quic.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
+				log.Warnf("quic listener for incoming connections from client closed")
+				return
+			}
+			log.Warnf("accept quic connection error: %v", err)
+			select {
+			case <-time.After(100 * time.Millisecond):
+			case <-svr.ctx.Done():
+				return
+			}
+			continue
+		}
+		if svr.connSem != nil {
+			select {
+			case svr.connSem <- struct{}{}:
+			default:
+				log.Warnf("max connections limit (%d) reached, dropping quic connection from %s", svr.cfg.Transport.MaxConnections, c.RemoteAddr().String())
+				_ = c.CloseWithError(0, "max connections exceeded")
+				continue
+			}
 		}
 		// Start a new goroutine to handle connection.
-		go func(ctx context.Context, frpConn *quic.Conn) {
+		go func(frpConn *quic.Conn) {
+			defer func() {
+				if svr.connSem != nil {
+					<-svr.connSem
+				}
+			}()
+			session := &quicSessionCloser{conn: frpConn}
+			firstStream := true
+			var sessionAuthed atomic.Bool
+			streamSem := make(chan struct{}, 64)
 			for {
-				stream, err := frpConn.AcceptStream(context.Background())
+				var (
+					stream *quic.Stream
+					err    error
+				)
+				if firstStream {
+					firstCtx, cancel := context.WithTimeout(svr.ctx, connReadTimeout)
+					stream, err = frpConn.AcceptStream(firstCtx)
+					cancel()
+				} else {
+					stream, err = frpConn.AcceptStream(svr.ctx)
+				}
 				if err != nil {
 					log.Debugf("accept new quic mux stream error: %v", err)
-					_ = frpConn.CloseWithError(0, "")
+					_ = session.Close()
 					return
 				}
-				go svr.handleConnection(ctx, netpkg.QuicStreamToNetConn(stream, frpConn), false, nil)
+				isFirst := firstStream
+				firstStream = false
+				if !isFirst && !sessionAuthed.Load() {
+					_ = stream.Close()
+					_ = session.Close()
+					return
+				}
+				select {
+				case streamSem <- struct{}{}:
+				default:
+					_ = stream.Close()
+					if isFirst {
+						_ = session.Close()
+						return
+					}
+					continue
+				}
+				go func(first bool) {
+					defer func() { <-streamSem }()
+					xl := xlog.New()
+					streamCtx := xlog.NewContext(context.Background(), xl)
+					svr.handleConnectionWithSession(streamCtx, netpkg.QuicStreamToNetConn(stream, frpConn), false, session, &sessionAuthed, first)
+				}(isFirst)
 			}
-		}(context.Background(), c)
+		}(c)
 	}
 }
 
@@ -1028,6 +1147,7 @@ func (svr *Service) registerControlWithAuth(
 		EncryptionKey:  authRuntime.EncryptionKey(),
 		Conn:           ctlConn,
 		Session:        session,
+		Internal:       internal,
 		LoginMsg:       loginMsg,
 		ServerCfg:      svr.cfg,
 		WireProtocol:   wireProtocol,
@@ -1063,6 +1183,17 @@ func (svr *Service) RegisterWorkConn(
 	workClientHelloPresent bool,
 	session io.Closer,
 ) error {
+	return svr.registerWorkConn(workConn, newMsg, workWireProtocol, workClientHelloPresent, session, false)
+}
+
+func (svr *Service) registerWorkConn(
+	workConn *msg.Conn,
+	newMsg *msg.NewWorkConn,
+	workWireProtocol string,
+	workClientHelloPresent bool,
+	session io.Closer,
+	internal bool,
+) error {
 	if workClientHelloPresent {
 		return fmt.Errorf("ClientHello is not allowed on work connections")
 	}
@@ -1070,6 +1201,10 @@ func (svr *Service) RegisterWorkConn(
 	ctl, exist := svr.ctlManager.GetByID(newMsg.RunID)
 	if !exist {
 		xl.Warnf("no client control found for run id [%s]", newMsg.RunID)
+		return fmt.Errorf("no client control found for run id [%s]", newMsg.RunID)
+	}
+	if ctl.sessionCtx.Internal != internal {
+		xl.Warnf("rejected work connection for run id [%s]: internal boundary mismatch", newMsg.RunID)
 		return fmt.Errorf("no client control found for run id [%s]", newMsg.RunID)
 	}
 	// A work connection must arrive on the mux session that carried its control's login.

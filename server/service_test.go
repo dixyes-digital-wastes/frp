@@ -570,13 +570,13 @@ func TestServiceWorkConnRoutingClientHelloPolicy(t *testing.T) {
 			svr := newControlTestService(t)
 			controlConn := newDeadlineReadConn()
 			controlMsgConn := msg.NewConn(controlConn, msg.NewV2ReadWriter(controlConn))
+			ts := time.Now().Unix()
 			ctl, err := svr.RegisterControl(controlMsgConn, &msg.Login{
-				RunID:    "shared-run",
-				ClientID: "client",
-				ClientSpec: msg.ClientSpec{
-					AlwaysAuthPass: true,
-				},
-			}, true, wire.ProtocolV2, tc.controlUDPPacketCodec, nil)
+				RunID:        "shared-run",
+				ClientID:     "client",
+				Timestamp:    ts,
+				PrivilegeKey: util.GetAuthKey("", ts),
+			}, false, wire.ProtocolV2, tc.controlUDPPacketCodec, nil)
 			require.NoError(t, err)
 			require.NoError(t, svr.completeControlLogin(ctl, func() error { return nil }))
 			waitForSignal(t, controlConn.readStarted, "control reader to start")
@@ -886,13 +886,13 @@ func newControlTestService(t *testing.T) *Service {
 func registerLifecycleTestControl(svr *Service) (*Control, *deadlineReadConn, error) {
 	conn := newDeadlineReadConn()
 	msgConn := msg.NewConn(conn, msg.NewReadWriter(conn, wire.ProtocolV1))
+	ts := time.Now().Unix()
 	ctl, err := svr.RegisterControl(msgConn, &msg.Login{
-		RunID:    "shared-run",
-		ClientID: "client",
-		ClientSpec: msg.ClientSpec{
-			AlwaysAuthPass: true,
-		},
-	}, true, wire.ProtocolV1, "", nil)
+		RunID:        "shared-run",
+		ClientID:     "client",
+		Timestamp:    ts,
+		PrivilegeKey: util.GetAuthKey("", ts),
+	}, false, wire.ProtocolV1, "", nil)
 	return ctl, conn, err
 }
 
