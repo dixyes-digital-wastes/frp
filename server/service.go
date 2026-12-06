@@ -34,6 +34,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	quic "github.com/quic-go/quic-go"
 	"github.com/samber/lo"
+	"golang.org/x/time/rate"
 
 	"github.com/fatedier/frp/pkg/auth"
 	v1 "github.com/fatedier/frp/pkg/config/v1"
@@ -86,6 +87,10 @@ type Service struct {
 
 	// Accept connections from client
 	listener net.Listener
+	// Bound concurrent client connections.
+	connSem chan struct{}
+	// Bound pre-auth connection acceptance across all listeners.
+	loginLimiter *rate.Limiter
 
 	// Accept connections using kcp
 	kcpListener net.Listener
@@ -188,6 +193,16 @@ func NewService(cfg *v1.ServerConfig) (*Service, error) {
 		tlsConfig:         tlsConfig,
 		cfg:               cfg,
 		ctx:               context.Background(),
+	}
+	if cfg.Transport.MaxConnections > 0 {
+		svr.connSem = make(chan struct{}, cfg.Transport.MaxConnections)
+	}
+	if cfg.Transport.MaxLoginRate > 0 {
+		burst := int(cfg.Transport.MaxLoginRate * 2)
+		if burst < 10 {
+			burst = 10
+		}
+		svr.loginLimiter = rate.NewLimiter(rate.Limit(cfg.Transport.MaxLoginRate), burst)
 	}
 
 	// Create tcpmux httpconnect multiplexer.
@@ -557,6 +572,11 @@ func (svr *Service) closeResources() {
 
 func (svr *Service) handleConnection(ctx context.Context, conn net.Conn, internal bool, session io.Closer) {
 	xl := xlog.FromContextSafe(ctx)
+	if !internal && svr.loginLimiter != nil && !svr.loginLimiter.Allow() {
+		xl.Warnf("login rate limit exceeded from %s", conn.RemoteAddr().String())
+		conn.Close()
+		return
+	}
 
 	acceptedConn, err := svr.acceptConnection(ctx, conn)
 	if err != nil {
@@ -826,8 +846,22 @@ func (svr *Service) HandleListener(l net.Listener, internal bool) {
 			log.Tracef("check TLS connection success, isTLS: %v custom: %v internal: %v", isTLS, custom, internal)
 		}
 
+		if svr.connSem != nil {
+			select {
+			case svr.connSem <- struct{}{}:
+			case <-svr.ctx.Done():
+				c.Close()
+				return
+			}
+		}
+
 		// Start a new goroutine to handle connection.
 		go func(ctx context.Context, frpConn net.Conn) {
+			defer func() {
+				if svr.connSem != nil {
+					<-svr.connSem
+				}
+			}()
 			if lo.FromPtr(svr.cfg.Transport.TCPMux) && !internal {
 				fmuxCfg := fmux.DefaultConfig()
 				fmuxCfg.KeepAliveInterval = time.Duration(svr.cfg.Transport.TCPMuxKeepaliveInterval) * time.Second
