@@ -210,7 +210,7 @@ func GetDefaultServerConf() ServerCommonConf {
 		DashboardAddr:          "127.0.0.1",
 		LogFile:                "console",
 		LogWay:                 "console",
-		DetailedErrorsToClient: true,
+		DetailedErrorsToClient: false,
 		TCPMux:                 true,
 		AllowPorts:             make(map[int]struct{}),
 		HTTPPlugins:            make(map[string]HTTPPluginOptions),
@@ -269,7 +269,9 @@ func UnmarshalServerConfFromIni(source any) (ServerCommonConf, error) {
 func loadHTTPPluginOpt(section *ini.Section) (*HTTPPluginOptions, error) {
 	name := strings.TrimSpace(strings.TrimPrefix(section.Name(), "plugin."))
 
-	opt := &HTTPPluginOptions{}
+	opt := &HTTPPluginOptions{
+		TLSVerify: true,
+	}
 	err := section.MapTo(opt)
 	if err != nil {
 		return nil, err

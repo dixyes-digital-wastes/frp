@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/fatedier/frp/client/configmgmt"
@@ -85,13 +86,41 @@ func (m *serviceConfigManager) ReadConfigFile() (string, error) {
 }
 
 func (m *serviceConfigManager) WriteConfigFile(content []byte) error {
+	if m.svr.configFilePath == "" {
+		return fmt.Errorf("%w: frpc has no config file path", configmgmt.ErrInvalidArgument)
+	}
 	if len(content) == 0 {
 		return fmt.Errorf("%w: body can't be empty", configmgmt.ErrInvalidArgument)
 	}
 
-	if err := os.WriteFile(m.svr.configFilePath, content, 0o600); err != nil {
+	dir := filepath.Dir(m.svr.configFilePath)
+	tmpFile, err := os.CreateTemp(dir, filepath.Base(m.svr.configFilePath)+".tmp-*")
+	if err != nil {
 		return err
 	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmpFile.Write(content); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, m.svr.configFilePath); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }
 
