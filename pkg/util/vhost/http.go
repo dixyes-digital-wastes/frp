@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 	"time"
 
 	libio "github.com/fatedier/golib/io"
@@ -31,6 +32,7 @@ import (
 
 	httppkg "github.com/fatedier/frp/pkg/util/http"
 	"github.com/fatedier/frp/pkg/util/log"
+	"github.com/fatedier/frp/pkg/util/util"
 )
 
 var ErrNoRouteFound = errors.New("no route found")
@@ -57,7 +59,6 @@ func NewHTTPReverseProxy(option HTTPReverseProxyOptions, vhostRouter *Routers) *
 	proxy := &httputil.ReverseProxy{
 		// Modify incoming requests by route policies.
 		Rewrite: func(r *httputil.ProxyRequest) {
-			r.Out.Header["X-Forwarded-For"] = r.In.Header["X-Forwarded-For"]
 			r.SetXForwarded()
 			req := r.Out
 			req.URL.Scheme = "http"
@@ -107,7 +108,11 @@ func NewHTTPReverseProxy(option HTTPReverseProxyOptions, vhostRouter *Routers) *
 			IdleConnTimeout:       60 * time.Second,
 			MaxIdleConnsPerHost:   5,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return rp.CreateConnection(ctx.Value(RouteInfoKey).(*RequestRouteInfo), true)
+				reqRouteInfo := ctx.Value(RouteInfoKey).(*RequestRouteInfo)
+				if rc, ok := ctx.Value(RouteConfigKey).(*RouteConfig); ok && rc != nil {
+					return createConnectionFromRoute(rc, reqRouteInfo, true)
+				}
+				return rp.CreateConnection(reqRouteInfo, true)
 			},
 			Proxy: func(req *http.Request) (*url.URL, error) {
 				// Use proxy mode if there is host in HTTP first request line.
@@ -134,6 +139,8 @@ func NewHTTPReverseProxy(option HTTPReverseProxyOptions, vhostRouter *Routers) *
 					return
 				}
 			}
+			rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+			rw.Header().Set("X-Content-Type-Options", "nosniff")
 			rw.WriteHeader(http.StatusNotFound)
 			_, _ = rw.Write(getNotFoundPageContent())
 		},
@@ -166,21 +173,22 @@ func (rp *HTTPReverseProxy) GetRouteConfig(domain, location, routeByHTTPUser str
 	return nil
 }
 
+func createConnectionFromRoute(rc *RouteConfig, reqRouteInfo *RequestRouteInfo, byEndpoint bool) (net.Conn, error) {
+	if byEndpoint && rc.CreateConnByEndpointFn != nil {
+		return rc.CreateConnByEndpointFn(reqRouteInfo.Endpoint, reqRouteInfo.RemoteAddr)
+	}
+	if rc.CreateConnFn != nil {
+		return rc.CreateConnFn(reqRouteInfo.RemoteAddr)
+	}
+	return nil, fmt.Errorf("%v: %s %s %s", ErrNoRouteFound, rc.Domain, reqRouteInfo.URL, reqRouteInfo.HTTPUser)
+}
+
 // CreateConnection create a new connection by route config
 func (rp *HTTPReverseProxy) CreateConnection(reqRouteInfo *RequestRouteInfo, byEndpoint bool) (net.Conn, error) {
 	host, _ := httppkg.CanonicalHost(reqRouteInfo.Host)
 	vr, ok := rp.vhostRouter.getByRoute(host, reqRouteInfo.URL, reqRouteInfo.HTTPUser)
 	if ok {
-		if byEndpoint {
-			fn := vr.payload.(*RouteConfig).CreateConnByEndpointFn
-			if fn != nil {
-				return fn(reqRouteInfo.Endpoint, reqRouteInfo.RemoteAddr)
-			}
-		}
-		fn := vr.payload.(*RouteConfig).CreateConnFn
-		if fn != nil {
-			return fn(reqRouteInfo.RemoteAddr)
-		}
+		return createConnectionFromRoute(vr.payload.(*RouteConfig), reqRouteInfo, byEndpoint)
 	}
 	return nil, fmt.Errorf("%v: %s %s %s", ErrNoRouteFound, host, reqRouteInfo.URL, reqRouteInfo.HTTPUser)
 }
@@ -199,11 +207,11 @@ func checkRouteAuthByRequest(req *http.Request, rc *RouteConfig) bool {
 			return false
 		}
 		user, passwd, ok := httppkg.ParseBasicAuth(proxyAuth)
-		return ok && user == rc.Username && passwd == rc.Password
+		return ok && util.ConstantTimeEqString(user, rc.Username) && util.ConstantTimeEqString(passwd, rc.Password)
 	}
 
 	user, passwd, ok := req.BasicAuth()
-	return ok && user == rc.Username && passwd == rc.Password
+	return ok && util.ConstantTimeEqString(user, rc.Username) && util.ConstantTimeEqString(passwd, rc.Password)
 }
 
 func (rp *HTTPReverseProxy) connectHandler(rw http.ResponseWriter, req *http.Request) {
@@ -235,7 +243,13 @@ func (rp *HTTPReverseProxy) connectHandler(rw http.ResponseWriter, req *http.Req
 		return
 	}
 
-	remote, err := rp.CreateConnection(req.Context().Value(RouteInfoKey).(*RequestRouteInfo), false)
+	reqRouteInfo := req.Context().Value(RouteInfoKey).(*RequestRouteInfo)
+	var remote net.Conn
+	if rc, ok := req.Context().Value(RouteConfigKey).(*RouteConfig); ok && rc != nil {
+		remote, err = createConnectionFromRoute(rc, reqRouteInfo, false)
+	} else {
+		remote, err = rp.CreateConnection(reqRouteInfo, false)
+	}
 	if err != nil {
 		_ = NotFoundResponse().Write(client)
 		client.Close()
@@ -286,7 +300,26 @@ func (rp *HTTPReverseProxy) injectRequestInfoToCtx(req *http.Request) *http.Requ
 	return req.Clone(newctx)
 }
 
+func isCanonicalHTTPPath(p string) bool {
+	if p == "" {
+		return true
+	}
+	if strings.Contains(p, "//") || strings.Contains(p, "\\") {
+		return false
+	}
+	for seg := range strings.SplitSeq(p, "/") {
+		if seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 func (rp *HTTPReverseProxy) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodConnect && !isCanonicalHTTPPath(req.URL.Path) {
+		http.Error(rw, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
 	newreq := rp.injectRequestInfoToCtx(req)
 	rc := newreq.Context().Value(RouteConfigKey).(*RouteConfig)
 	if !checkRouteAuthByRequest(req, rc) {

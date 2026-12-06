@@ -15,8 +15,12 @@
 package vhost
 
 import (
+	"bufio"
 	"context"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -54,4 +58,53 @@ func TestHandleAuthenticatesPasswordOnlyRouteBeforeSuccessHook(t *testing.T) {
 	n, err := client.Read(buf)
 	require.Error(t, err)
 	require.Zero(t, n)
+}
+
+func TestHTTPReverseProxyRejectsNonCanonicalPathsAndStripsSpoofedXFF(t *testing.T) {
+	rp := NewHTTPReverseProxy(HTTPReverseProxyOptions{}, NewRouters())
+	require.NoError(t, rp.Register(RouteConfig{
+		Domain:   "example.com",
+		Location: "/admin",
+		Username: "admin",
+		Password: "secret",
+		CreateConnFn: func(string) (net.Conn, error) {
+			t.Fatal("admin route should not be dialed without auth")
+			return nil, nil
+		},
+	}))
+
+	gotXFF := make(chan string, 1)
+	require.NoError(t, rp.Register(RouteConfig{
+		Domain:   "example.com",
+		Location: "/",
+		CreateConnFn: func(string) (net.Conn, error) {
+			serverSide, backendSide := net.Pipe()
+			go func() {
+				defer backendSide.Close()
+				req, err := http.ReadRequest(bufio.NewReader(backendSide))
+				if err == nil {
+					gotXFF <- req.Header.Get("X-Forwarded-For")
+					_, _ = io.WriteString(backendSide, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+				}
+			}()
+			return serverSide, nil
+		},
+	}))
+
+	for _, rawPath := range []string{"//admin", "/./admin", "/public/../admin", "/admin\\secret"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "http://example.com"+rawPath, nil)
+		req.Host = "example.com"
+		rp.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code, "path %q should be rejected", rawPath)
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/public", nil)
+	req.Host = "example.com"
+	req.RemoteAddr = "198.51.100.7:12345"
+	req.Header.Set("X-Forwarded-For", "127.0.0.1")
+	rp.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "198.51.100.7", <-gotXFF)
 }
