@@ -187,7 +187,7 @@ func (s *TunnelServer) Run() error {
 
 	if ps, err := s.waitProxyStatusReady(pc.GetBaseConfig().Name, time.Second); err != nil {
 		s.writeToClient(err.Error())
-		log.Warnf("wait proxy status ready error: %v", err)
+		log.Warnf("wait proxy status ready error: %s", sanitizeLogText(err.Error()))
 	} else {
 		// success
 		s.writeToClient(createSuccessInfo(clientCfg.User, pc, ps))
