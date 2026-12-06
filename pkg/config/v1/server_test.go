@@ -29,7 +29,8 @@ func TestServerConfigComplete(t *testing.T) {
 
 	require.EqualValues("token", c.Auth.Method)
 	require.Equal(true, lo.FromPtr(c.Transport.TCPMux))
-	require.Equal(true, lo.FromPtr(c.DetailedErrorsToClient))
+	require.Equal(false, lo.FromPtr(c.DetailedErrorsToClient))
+	require.EqualValues(100, c.Transport.MaxLoginRate)
 }
 
 func TestAuthServerConfig_Complete(t *testing.T) {

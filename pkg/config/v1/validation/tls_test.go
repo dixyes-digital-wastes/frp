@@ -127,6 +127,7 @@ func TestSystemCAUnsupportedLocations(t *testing.T) {
 					cfg := &v1.ServerConfig{}
 					require.NoError(t, json.Unmarshal(data, cfg))
 					require.NoError(t, cfg.Complete())
+					cfg.Auth.AdditionalScopes = []v1.AuthScope{v1.AuthScopeNewWorkConns}
 					warnings, err = NewConfigValidator(nil).ValidateServerConfig(cfg)
 				} else {
 					cfg := &v1.ClientCommonConfig{}

@@ -21,6 +21,7 @@ import (
 	"github.com/samber/lo"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
+	"github.com/fatedier/frp/pkg/proto/wire"
 )
 
 func (v *ConfigValidator) ValidateServerConfig(c *v1.ServerConfig) (Warning, error) {
@@ -33,6 +34,14 @@ func (v *ConfigValidator) ValidateServerConfig(c *v1.ServerConfig) (Warning, err
 	}
 	if !lo.Every(SupportedAuthAdditionalScopes, c.Auth.AdditionalScopes) {
 		errs = AppendError(errs, fmt.Errorf("invalid auth additional scopes, optional values are %v", SupportedAuthAdditionalScopes))
+	}
+	if c.Auth.Method == v1.AuthMethodToken &&
+		(c.Auth.Token != "" || c.Auth.TokenSource != nil) &&
+		!lo.Contains(c.Auth.AdditionalScopes, v1.AuthScopeNewWorkConns) {
+		warnings = AppendError(warnings, fmt.Errorf("auth.additionalScopes should include NewWorkConns for token auth"))
+	}
+	if c.Auth.Method == v1.AuthMethodOIDC && c.Auth.OIDC.Audience == "" {
+		errs = AppendError(errs, fmt.Errorf("auth.oidc.audience is required"))
 	}
 
 	errs = AppendError(errs, v.validateAuthTokenSource(c.Auth.Token, c.Auth.TokenSource))
@@ -50,6 +59,12 @@ func (v *ConfigValidator) ValidateServerConfig(c *v1.ServerConfig) (Warning, err
 	if c.Transport.TLS.UseSystemCa {
 		errs = AppendError(errs, fmt.Errorf("transport.tls.useSystemCa is only supported in frpc transport.tls"))
 	}
+	if (c.Transport.TLS.CertFile == "") != (c.Transport.TLS.KeyFile == "") {
+		errs = AppendError(errs, fmt.Errorf("transport.tls.certFile and keyFile must be set together"))
+	}
+	if c.Transport.TLS.CertFile != "" && !c.Transport.TLS.Force {
+		errs = AppendError(errs, fmt.Errorf("transport.tls.force must be true when certFile is set"))
+	}
 
 	errs = AppendError(errs, ValidatePort(c.BindPort, "bindPort"))
 	errs = AppendError(errs, ValidatePort(c.KCPBindPort, "kcpBindPort"))
@@ -60,11 +75,28 @@ func (v *ConfigValidator) ValidateServerConfig(c *v1.ServerConfig) (Warning, err
 	if c.Transport.MaxPoolCount < 0 {
 		errs = AppendError(errs, fmt.Errorf("invalid transport.maxPoolCount, must be non-negative"))
 	}
+	if c.Transport.MaxConnections < 0 {
+		errs = AppendError(errs, fmt.Errorf("invalid transport.maxConnections, must be non-negative"))
+	}
+	if c.Transport.MaxLoginRate < 0 {
+		errs = AppendError(errs, fmt.Errorf("invalid transport.maxLoginRate, must be non-negative"))
+	}
+	if c.Transport.RequireWireProtocol != "" &&
+		c.Transport.RequireWireProtocol != wire.ProtocolV1 &&
+		c.Transport.RequireWireProtocol != wire.ProtocolV2 {
+		errs = AppendError(errs, fmt.Errorf("invalid transport.requireWireProtocol, optional values are %s and %s", wire.ProtocolV1, wire.ProtocolV2))
+	}
+	if c.MaxProxiesPerClient < 0 {
+		errs = AppendError(errs, fmt.Errorf("invalid maxProxiesPerClient, must be non-negative"))
+	}
 
 	for _, p := range c.HTTPPlugins {
 		if !lo.Every(SupportedHTTPPluginOps, p.Ops) {
 			errs = AppendError(errs, fmt.Errorf("invalid http plugin ops, optional values are %v", SupportedHTTPPluginOps))
 		}
+	}
+	if c.Transport.WorkConnStartTimeout < 0 {
+		errs = AppendError(errs, fmt.Errorf("invalid transport.workConnStartTimeout, must be non-negative"))
 	}
 	return warnings, errs
 }

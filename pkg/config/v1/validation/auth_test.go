@@ -219,6 +219,9 @@ func validClientConfigWithAuth(auth v1.AuthClientConfig) *v1.ClientCommonConfig 
 }
 
 func validServerConfigWithAuth(auth v1.AuthServerConfig) *v1.ServerConfig {
+	if auth.Method == v1.AuthMethodToken {
+		auth.AdditionalScopes = append(auth.AdditionalScopes, v1.AuthScopeNewWorkConns)
+	}
 	return &v1.ServerConfig{
 		Auth: auth,
 		Log: v1.LogConfig{
