@@ -323,7 +323,9 @@ func matchStatusFilter(online bool, filter string) bool {
 }
 
 func getConfFromConfigurer(cfg v1.ProxyConfigurer) any {
-	outBase := model.BaseOutConf{ProxyBaseConfig: *cfg.GetBaseConfig()}
+	base := *cfg.GetBaseConfig()
+	base.LoadBalancer.GroupKey = ""
+	outBase := model.BaseOutConf{ProxyBaseConfig: base}
 
 	switch c := cfg.(type) {
 	case *v1.TCPProxyConfig:
