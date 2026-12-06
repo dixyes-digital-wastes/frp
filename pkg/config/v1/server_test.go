@@ -40,3 +40,28 @@ func TestAuthServerConfig_Complete(t *testing.T) {
 	require.NoError(err)
 	require.EqualValues("token", cfg.Method)
 }
+
+func TestAuthServerConfig_CompleteEnforcesNewWorkConnsForToken(t *testing.T) {
+	require := require.New(t)
+
+	cfg := &AuthServerConfig{Token: "secret"}
+	require.NoError(cfg.Complete())
+	require.Contains(cfg.AdditionalScopes, AuthScopeNewWorkConns)
+
+	// Idempotent: completing twice must not duplicate the scope.
+	require.NoError(cfg.Complete())
+	require.Len(lo.Filter(cfg.AdditionalScopes, func(s AuthScope, _ int) bool {
+		return s == AuthScopeNewWorkConns
+	}), 1)
+
+	// Explicit user-provided scopes are preserved.
+	cfg = &AuthServerConfig{Token: "secret", AdditionalScopes: []AuthScope{AuthScopeHeartBeats}}
+	require.NoError(cfg.Complete())
+	require.Contains(cfg.AdditionalScopes, AuthScopeHeartBeats)
+	require.Contains(cfg.AdditionalScopes, AuthScopeNewWorkConns)
+
+	// Non-token methods are not altered.
+	cfg = &AuthServerConfig{Method: AuthMethodOIDC}
+	require.NoError(cfg.Complete())
+	require.NotContains(cfg.AdditionalScopes, AuthScopeNewWorkConns)
+}

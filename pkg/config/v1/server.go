@@ -146,6 +146,11 @@ type AuthServerConfig struct {
 
 func (c *AuthServerConfig) Complete() error {
 	c.Method = util.EmptyOr(c.Method, "token")
+	// Work connections are only bound to a control by run ID when tcpMux is
+	// disabled, so the server must always authenticate them for token auth.
+	if c.Method == AuthMethodToken && !lo.Contains(c.AdditionalScopes, AuthScopeNewWorkConns) {
+		c.AdditionalScopes = append(c.AdditionalScopes, AuthScopeNewWorkConns)
+	}
 	return nil
 }
 
