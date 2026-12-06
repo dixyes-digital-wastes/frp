@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -980,6 +981,9 @@ func (svr *Service) RegisterControl(
 	if err := validation.ValidateRunID(loginMsg.RunID); err != nil {
 		return nil, fmt.Errorf("invalid run id: %w", err)
 	}
+	if strings.Contains(loginMsg.User, ".") {
+		return nil, fmt.Errorf("invalid user: must not contain '.'")
+	}
 
 	ctx := netpkg.NewContextFromConn(ctlConn)
 	xl := xlog.FromContextSafe(ctx)
@@ -989,7 +993,8 @@ func (svr *Service) RegisterControl(
 		ctlConn.RemoteAddr().String(), loginMsg.Version, loginMsg.Hostname, loginMsg.Os, loginMsg.Arch)
 
 	// Check auth.
-	authVerifier := svr.auth.Verifier
+	authRuntime := svr.currentAuth()
+	authVerifier := authRuntime.Verifier
 	if internal && loginMsg.ClientSpec.AlwaysAuthPass {
 		authVerifier = auth.AlwaysPassVerifier
 	}
@@ -1002,7 +1007,7 @@ func (svr *Service) RegisterControl(
 		PxyManager:     svr.pxyManager,
 		PluginManager:  svr.pluginManager,
 		AuthVerifier:   authVerifier,
-		EncryptionKey:  svr.auth.EncryptionKey(),
+		EncryptionKey:  authRuntime.EncryptionKey(),
 		Conn:           ctlConn,
 		Session:        session,
 		LoginMsg:       loginMsg,
