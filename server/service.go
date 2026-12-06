@@ -830,8 +830,16 @@ func (svr *Service) HandleListener(l net.Listener, internal bool) {
 	for {
 		c, err := l.Accept()
 		if err != nil {
-			log.Warnf("listener for incoming connections from client closed")
-			return
+			if errors.Is(err, net.ErrClosed) || svr.ctx.Err() != nil {
+				return
+			}
+			log.Warnf("accept connection error: %v", err)
+			select {
+			case <-time.After(100 * time.Millisecond):
+			case <-svr.ctx.Done():
+				return
+			}
+			continue
 		}
 		// inject xlog object into net.Conn context
 		xl := xlog.New()
@@ -882,14 +890,33 @@ func (svr *Service) HandleListener(l net.Listener, internal bool) {
 					return
 				}
 
+				// Bound the time to establish the mux session and wait for
+				// the first stream. Yamux reads in a background goroutine, so
+				// the deadline must be set on the underlying connection.
+				_ = frpConn.SetReadDeadline(time.Now().Add(connReadTimeout))
+				firstStream := true
+				streamSem := make(chan struct{}, 64)
 				for {
 					stream, err := session.AcceptStream()
+					if firstStream {
+						_ = frpConn.SetReadDeadline(time.Time{})
+						firstStream = false
+					}
 					if err != nil {
 						log.Debugf("accept new mux stream error: %v", err)
 						session.Close()
 						return
 					}
-					go svr.handleConnection(ctx, stream, internal, session)
+					select {
+					case streamSem <- struct{}{}:
+					default:
+						stream.Close()
+						continue
+					}
+					go func() {
+						defer func() { <-streamSem }()
+						svr.handleConnection(ctx, stream, internal, session)
+					}()
 				}
 			} else {
 				svr.handleConnection(ctx, frpConn, internal, nil)
