@@ -153,12 +153,13 @@ func Convert_ServerCommonConf_To_v1(conf *ServerCommonConf) *v1.ServerConfig {
 	out.MaxPortsPerClient = conf.MaxPortsPerClient
 
 	for _, v := range conf.HTTPPlugins {
+		tlsVerify := v.TLSVerify
 		out.HTTPPlugins = append(out.HTTPPlugins, v1.HTTPPluginOptions{
 			Name:      v.Name,
 			Addr:      v.Addr,
 			Path:      v.Path,
 			Ops:       v.Ops,
-			TLSVerify: v.TLSVerify,
+			TLSVerify: &tlsVerify,
 		})
 	}
 

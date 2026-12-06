@@ -151,7 +151,13 @@ type HTTPPluginOptions struct {
 	Addr      string   `json:"addr"`
 	Path      string   `json:"path"`
 	Ops       []string `json:"ops"`
-	TLSVerify bool     `json:"tlsVerify,omitempty"`
+	TLSVerify *bool    `json:"tlsVerify,omitempty"`
+}
+
+// TLSVerifyEnabled reports whether the plugin HTTPS client verifies the
+// server certificate. An omitted field means verification is required.
+func (o HTTPPluginOptions) TLSVerifyEnabled() bool {
+	return o.TLSVerify == nil || *o.TLSVerify
 }
 
 type HeaderOperations struct {
