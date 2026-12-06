@@ -180,6 +180,16 @@ type ServerTransportConfig struct {
 	// MaxPoolCount specifies the maximum pool size for each proxy. By default,
 	// this value is 5. Negative values are invalid.
 	MaxPoolCount int64 `json:"maxPoolCount,omitempty"`
+	// MaxConnections specifies the maximum number of concurrent client
+	// connections accepted by the server. By default, this value is 4096.
+	// Negative values are invalid.
+	MaxConnections int64 `json:"maxConnections,omitempty"`
+	// MaxLoginRate limits accepted pre-auth connections per second across all
+	// clients. By default, this value is 100.
+	MaxLoginRate int64 `json:"maxLoginRate,omitempty"`
+	// RequireWireProtocol rejects connections that do not use the specified
+	// wire protocol. An empty value accepts both v1 and v2.
+	RequireWireProtocol string `json:"requireWireProtocol,omitempty"`
 	// HeartBeatTimeout specifies the maximum time to wait for a heartbeat
 	// before terminating the connection. It is not recommended to change this
 	// value. By default, this value is 90. Set negative value to disable it.
@@ -198,6 +208,8 @@ func (c *ServerTransportConfig) Complete() {
 	c.TCPMuxKeepaliveInterval = util.EmptyOr(c.TCPMuxKeepaliveInterval, 30)
 	c.TCPKeepAlive = util.EmptyOr(c.TCPKeepAlive, 7200)
 	c.MaxPoolCount = util.EmptyOr(c.MaxPoolCount, 5)
+	c.MaxConnections = util.EmptyOr(c.MaxConnections, 4096)
+	c.MaxLoginRate = util.EmptyOr(c.MaxLoginRate, 100)
 	if lo.FromPtr(c.TCPMux) {
 		// If TCPMux is enabled, heartbeat of application layer is unnecessary because we can rely on heartbeat in tcpmux.
 		c.HeartbeatTimeout = util.EmptyOr(c.HeartbeatTimeout, -1)
