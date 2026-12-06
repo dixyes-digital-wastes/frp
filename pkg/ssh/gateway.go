@@ -71,14 +71,15 @@ func NewGateway(
 	}
 	sshConfig.AddHostKey(privateKey)
 
+	var authorizedKeysMap map[string]string
+	if cfg.AuthorizedKeysFile != "" {
+		authorizedKeysMap, err = loadAuthorizedKeysFromFile(cfg.AuthorizedKeysFile)
+		if err != nil {
+			return nil, fmt.Errorf("load authorized keys: %w", err)
+		}
+	}
 	sshConfig.NoClientAuth = cfg.AuthorizedKeysFile == ""
 	sshConfig.PublicKeyCallback = func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-		authorizedKeysMap, err := loadAuthorizedKeysFromFile(cfg.AuthorizedKeysFile)
-		if err != nil {
-			log.Errorf("load authorized keys file error: %v", err)
-			return nil, fmt.Errorf("internal error")
-		}
-
 		user, ok := authorizedKeysMap[string(key.Marshal())]
 		if !ok {
 			return nil, fmt.Errorf("unknown public key for remoteAddr %q", conn.RemoteAddr())
@@ -124,8 +125,12 @@ func (g *Gateway) handleConn(conn net.Conn) {
 		return
 	}
 	if err := ts.Run(); err != nil {
-		log.Errorf("ssh tunnel server run error: %v", err)
+		log.Errorf("ssh tunnel server run error: %s", sanitizeLogText(err.Error()))
 	}
+}
+
+func sanitizeLogText(s string) string {
+	return strings.NewReplacer("\n", "\\n", "\r", "\\r").Replace(s)
 }
 
 func loadAuthorizedKeysFromFile(path string) (map[string]string, error) {
@@ -135,12 +140,19 @@ func loadAuthorizedKeysFromFile(path string) (map[string]string, error) {
 		return nil, err
 	}
 	for len(authorizedKeysBytes) > 0 {
-		pubKey, comment, _, rest, err := ssh.ParseAuthorizedKey(authorizedKeysBytes)
+		pubKey, comment, options, rest, err := ssh.ParseAuthorizedKey(authorizedKeysBytes)
 		if err != nil {
 			return nil, err
 		}
+		if len(options) > 0 {
+			return nil, fmt.Errorf("authorized_keys options are not supported")
+		}
 
-		authorizedKeysMap[string(pubKey.Marshal())] = strings.TrimSpace(comment)
+		user := strings.TrimSpace(comment)
+		if user == "" {
+			return nil, fmt.Errorf("authorized key has no comment for user mapping")
+		}
+		authorizedKeysMap[string(pubKey.Marshal())] = user
 		authorizedKeysBytes = rest
 	}
 	return authorizedKeysMap, nil
