@@ -259,8 +259,14 @@ func TestRoutersConcurrentGetByRouteAndAdd(t *testing.T) {
 
 func TestGetByRouteRejectsOversizedHost(t *testing.T) {
 	routers := NewRouters()
-	host := strings.Repeat("a.", 200) + "example.com"
+	require.NoError(t, routers.Add("*", "", "", "catchall"))
 
-	_, ok := routers.getByRoute(host, "/", "")
-	require.False(t, ok)
+	for _, host := range []string{
+		strings.Repeat("a.", 200) + "example.com",
+		strings.Repeat("a", 300) + ".example.com",
+		strings.Repeat(strings.Repeat("a", 60)+".", 10) + "example.com",
+	} {
+		_, ok := routers.getByRoute(host, "/", "")
+		require.False(t, ok, "oversized host len=%d should be rejected", len(host))
+	}
 }

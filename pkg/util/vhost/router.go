@@ -90,6 +90,13 @@ func (r *Routers) Del(domain, location, httpUser string) {
 			newVrs = append(newVrs, vr)
 		}
 	}
+	if len(newVrs) == 0 {
+		delete(routersByHTTPUser, httpUser)
+		if len(routersByHTTPUser) == 0 {
+			delete(r.indexByDomain, domain)
+		}
+		return
+	}
 	routersByHTTPUser[httpUser] = newVrs
 }
 
@@ -128,6 +135,9 @@ func (r *Routers) getLocked(host, path, httpUser string) (vr *Router, exist bool
 }
 
 func (r *Routers) getByRoute(host, path, httpUser string) (*Router, bool) {
+	if len(host) > 253 {
+		return nil, false
+	}
 	host = strings.ToLower(host)
 
 	r.mutex.RLock()
@@ -140,22 +150,22 @@ func (r *Routers) getByRoute(host, path, httpUser string) (*Router, bool) {
 		return vr, true
 	}
 
-	hostSplit := strings.Split(host, ".")
-	if len(hostSplit) > 128 {
-		return nil, false
-	}
 	// Keep two-label hosts out of the wildcard walk, so example.com does not match *.com.
-	// Build suffixes from right to left once, then check most-specific first.
-	candidates := make([]string, 0, len(hostSplit))
-	suffix := hostSplit[len(hostSplit)-1]
-	for i := len(hostSplit) - 2; i >= 1; i-- {
-		suffix = hostSplit[i] + "." + suffix
-		candidates = append(candidates, "*."+suffix)
-	}
-	for i := len(candidates) - 1; i >= 0; i-- {
-		vr, ok = r.getExactOrAllUsersLocked(candidates[i], path, httpUser)
-		if ok {
-			return vr, true
+	// Walk dot indices left-to-right to check most-specific wildcard first without quadratic allocations.
+	if lastDot := strings.LastIndexByte(host, '.'); lastDot > 0 {
+		for offset := 0; ; {
+			rel := strings.IndexByte(host[offset:], '.')
+			if rel < 0 {
+				break
+			}
+			dot := offset + rel
+			if dot >= lastDot {
+				break
+			}
+			if vr, ok = r.getExactOrAllUsersLocked("*"+host[dot:], path, httpUser); ok {
+				return vr, true
+			}
+			offset = dot + 1
 		}
 	}
 
