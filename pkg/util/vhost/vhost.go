@@ -16,6 +16,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	pathpkg "path"
 	"strings"
 	"sync"
 	"time"
@@ -148,7 +149,7 @@ func (v *Muxer) Listen(ctx context.Context, cfg *RouteConfig) (l *Listener, err 
 }
 
 func (v *Muxer) getListener(name, path, httpUser string) (*Listener, bool) {
-	vr, ok := v.registryRouter.getByRoute(name, path, httpUser)
+	vr, ok := v.registryRouter.getByRoute(name, pathpkg.Clean(path), httpUser)
 	if ok {
 		return vr.payload.(*Listener), true
 	}
@@ -189,20 +190,20 @@ func (v *Muxer) handle(c net.Conn) {
 	}
 
 	xl := xlog.FromContextSafe(l.ctx)
-	if v.successHook != nil {
-		if err := v.successHook(c, reqInfoMap); err != nil {
-			xl.Infof("success func failure on vhost connection: %v", err)
+	// if checkAuth func is exist and username/password is set
+	// then verify user access
+	if l.mux.checkAuth != nil && (l.username != "" || l.password != "") {
+		ok, err := l.mux.checkAuth(c, l.username, l.password, reqInfoMap)
+		if !ok || err != nil {
+			xl.Debugf("auth failed for user: %s", l.username)
 			_ = c.Close()
 			return
 		}
 	}
 
-	// if checkAuth func is exist and username/password is set
-	// then verify user access
-	if l.mux.checkAuth != nil && l.username != "" {
-		ok, err := l.mux.checkAuth(c, l.username, l.password, reqInfoMap)
-		if !ok || err != nil {
-			xl.Debugf("auth failed for user: %s", l.username)
+	if v.successHook != nil {
+		if err := v.successHook(c, reqInfoMap); err != nil {
+			xl.Infof("success func failure on vhost connection: %v", err)
 			_ = c.Close()
 			return
 		}
