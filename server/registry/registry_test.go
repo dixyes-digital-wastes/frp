@@ -15,6 +15,7 @@
 package registry
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -156,5 +157,15 @@ func TestClientRegistrySameRunIDMovesBetweenClientKeys(t *testing.T) {
 	newInfo, ok := registry.GetByKey(newKey)
 	if !ok || !newInfo.Online || newInfo.RunID != "run-id" || newInfo.ControlID != 2 {
 		t.Fatalf("new client key was not registered: %+v", newInfo)
+	}
+}
+
+func TestClientRegistryIsBounded(t *testing.T) {
+	registry := NewClientRegistry()
+	for i := 0; i < maxRegistryEntries+1; i++ {
+		registry.Register("", fmt.Sprintf("client-%d", i), fmt.Sprintf("run-%d", i), "host", "1.0.0", "127.0.0.1", wire.ProtocolV1)
+	}
+	if got := len(registry.List()); got > maxRegistryEntries {
+		t.Fatalf("registry size %d exceeds limit %d", got, maxRegistryEntries)
 	}
 }

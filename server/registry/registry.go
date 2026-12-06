@@ -48,6 +48,8 @@ type ClientRegistry struct {
 	clock    clock.PassiveClock
 }
 
+const maxRegistryEntries = 10000
+
 func NewClientRegistry() *ClientRegistry {
 	return newClientRegistryWithClock(clock.RealClock{})
 }
@@ -105,6 +107,9 @@ func (cr *ClientRegistry) RegisterWithControlID(
 		delete(cr.runIndex, runID)
 	}
 
+	if !exists && len(cr.clients) >= maxRegistryEntries {
+		cr.evictOneLocked()
+	}
 	if !exists {
 		info = &ClientInfo{
 			Key:              key,
@@ -132,6 +137,37 @@ func (cr *ClientRegistry) RegisterWithControlID(
 
 	cr.runIndex[runID] = key
 	return key, false
+}
+
+// evictOneLocked removes the oldest offline entry, or the oldest entry when
+// every entry is online, to keep the registry bounded.
+func (cr *ClientRegistry) evictOneLocked() {
+	var victimKey string
+	var victimTime time.Time
+	for key, info := range cr.clients {
+		if info.Online {
+			continue
+		}
+		if victimKey == "" || info.DisconnectedAt.Before(victimTime) {
+			victimKey = key
+			victimTime = info.DisconnectedAt
+		}
+	}
+	if victimKey == "" {
+		for key, info := range cr.clients {
+			if victimKey == "" || info.FirstConnectedAt.Before(victimTime) {
+				victimKey = key
+				victimTime = info.FirstConnectedAt
+			}
+		}
+	}
+	if victimKey == "" {
+		return
+	}
+	if info, ok := cr.clients[victimKey]; ok && info.RunID != "" {
+		delete(cr.runIndex, info.RunID)
+	}
+	delete(cr.clients, victimKey)
 }
 
 // MarkOfflineByRunID marks the client as offline when the corresponding control disconnects.
