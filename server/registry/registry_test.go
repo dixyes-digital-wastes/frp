@@ -116,11 +116,14 @@ func TestClientRegistryClientIDConflictSemantics(t *testing.T) {
 	if conflict {
 		t.Fatal("unexpected initial client conflict")
 	}
-	_, conflict = registry.RegisterWithControlID(
+	newKey, conflict := registry.RegisterWithControlID(
 		"user", "client-id", "run-two", "host", "1.0.0", "127.0.0.2", wire.ProtocolV1, 2,
 	)
-	if !conflict {
-		t.Fatal("different online run IDs with the same explicit client ID must conflict")
+	if conflict {
+		t.Fatal("an online client ID must be replaceable without blocking the new control")
+	}
+	if info, ok := registry.GetByKey(newKey); !ok || info.RunID != "run-two" {
+		t.Fatalf("replacement client ID was not registered: %+v", info)
 	}
 
 	registry.MarkOfflineByRunIDAndControlID("run-one", 1)

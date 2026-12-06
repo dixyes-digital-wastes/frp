@@ -86,16 +86,12 @@ func (cr *ClientRegistry) RegisterWithControlID(
 		effectiveID = runID
 	}
 	key = cr.composeClientKey(user, effectiveID)
-	enforceUnique := rawClientID != ""
 
 	now := cr.clock.Now()
 	cr.mu.Lock()
 	defer cr.mu.Unlock()
 
 	info, exists := cr.clients[key]
-	if enforceUnique && exists && info.Online && info.RunID != "" && info.RunID != runID {
-		return key, true
-	}
 	if previousKey, ok := cr.runIndex[runID]; ok && previousKey != key {
 		if previous, ok := cr.clients[previousKey]; ok && previous.RunID == runID {
 			if previous.RawClientID == "" {
