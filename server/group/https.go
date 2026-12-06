@@ -18,6 +18,7 @@ import (
 	"context"
 	"net"
 
+	"github.com/fatedier/frp/pkg/util/util"
 	"github.com/fatedier/frp/pkg/util/vhost"
 )
 
@@ -77,6 +78,7 @@ func (g *HTTPSGroup) Listen(
 		// the first listener, listen on the real address
 		httpsLn, errRet := g.ctl.httpsMuxer.Listen(ctx, &routeConfig)
 		if errRet != nil {
+			g.ctl.removeIf(group, func(cur *HTTPSGroup) bool { return cur == g })
 			return nil, errRet
 		}
 
@@ -89,12 +91,12 @@ func (g *HTTPSGroup) Listen(
 		ln = g.newListener(httpsLn.Addr())
 		go g.worker(httpsLn, g.acceptCh)
 	} else {
+		if !util.ConstantTimeEqString(g.groupKey, groupKey) {
+			return nil, ErrGroupAuthFailed
+		}
 		// route config in the same group must be equal
 		if g.group != group || g.domain != routeConfig.Domain {
 			return nil, ErrGroupParamsInvalid
-		}
-		if g.groupKey != groupKey {
-			return nil, ErrGroupAuthFailed
 		}
 		ln = g.newListener(g.lns[0].Addr())
 	}

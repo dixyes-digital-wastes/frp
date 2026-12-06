@@ -88,6 +88,7 @@ func (g *HTTPGroup) Register(
 		tmp.CreateConnByEndpointFn = g.createConnByEndpoint
 		err = g.ctl.vhostRouter.Add(routeConfig.Domain, routeConfig.Location, routeConfig.RouteByHTTPUser, &tmp)
 		if err != nil {
+			g.ctl.removeIf(group, func(cur *HTTPGroup) bool { return cur == g })
 			return
 		}
 
@@ -97,13 +98,13 @@ func (g *HTTPGroup) Register(
 		g.location = routeConfig.Location
 		g.routeByHTTPUser = routeConfig.RouteByHTTPUser
 	} else {
+		if !util.ConstantTimeEqString(g.groupKey, groupKey) {
+			err = ErrGroupAuthFailed
+			return
+		}
 		if g.group != group || g.domain != routeConfig.Domain ||
 			g.location != routeConfig.Location || g.routeByHTTPUser != routeConfig.RouteByHTTPUser {
 			err = ErrGroupParamsInvalid
-			return
-		}
-		if !util.ConstantTimeEqString(g.groupKey, groupKey) {
-			err = ErrGroupAuthFailed
 			return
 		}
 	}

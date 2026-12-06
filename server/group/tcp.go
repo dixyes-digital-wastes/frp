@@ -83,11 +83,13 @@ func (tg *TCPGroup) Listen(proxyName string, group string, groupKey string, addr
 		// the first listener, listen on the real address
 		realPort, err = tg.ctl.portManager.Acquire(proxyName, port)
 		if err != nil {
+			tg.ctl.removeIf(group, func(cur *TCPGroup) bool { return cur == tg })
 			return
 		}
 		tcpLn, errRet := net.Listen("tcp", net.JoinHostPort(addr, strconv.Itoa(realPort)))
 		if errRet != nil {
 			tg.ctl.portManager.Release(realPort)
+			tg.ctl.removeIf(group, func(cur *TCPGroup) bool { return cur == tg })
 			err = errRet
 			return
 		}
@@ -104,6 +106,10 @@ func (tg *TCPGroup) Listen(proxyName string, group string, groupKey string, addr
 		ln = tg.newListener(tcpLn.Addr())
 		go tg.worker(tcpLn, tg.acceptCh)
 	} else {
+		if !util.ConstantTimeEqString(tg.groupKey, groupKey) {
+			err = ErrGroupAuthFailed
+			return
+		}
 		// address and port in the same group must be equal
 		if tg.group != group || tg.addr != addr {
 			err = ErrGroupParamsInvalid
@@ -111,10 +117,6 @@ func (tg *TCPGroup) Listen(proxyName string, group string, groupKey string, addr
 		}
 		if tg.port != port {
 			err = ErrGroupDifferentPort
-			return
-		}
-		if !util.ConstantTimeEqString(tg.groupKey, groupKey) {
-			err = ErrGroupAuthFailed
 			return
 		}
 		ln = tg.newListener(tg.lns[0].Addr())

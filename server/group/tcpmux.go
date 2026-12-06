@@ -21,6 +21,7 @@ import (
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 	"github.com/fatedier/frp/pkg/util/tcpmux"
+	"github.com/fatedier/frp/pkg/util/util"
 	"github.com/fatedier/frp/pkg/util/vhost"
 )
 
@@ -45,21 +46,19 @@ func (tmgc *TCPMuxGroupCtl) Listen(
 	multiplexer, group, groupKey string,
 	routeConfig vhost.RouteConfig,
 ) (l net.Listener, err error) {
+	if v1.TCPMultiplexerType(multiplexer) != v1.TCPMultiplexerHTTPConnect {
+		return nil, fmt.Errorf("unknown multiplexer [%s]", multiplexer)
+	}
 	for {
 		tcpMuxGroup := tmgc.getOrCreate(group, func() *TCPMuxGroup {
 			return NewTCPMuxGroup(tmgc)
 		})
 
-		switch v1.TCPMultiplexerType(multiplexer) {
-		case v1.TCPMultiplexerHTTPConnect:
-			l, err = tcpMuxGroup.HTTPConnectListen(ctx, group, groupKey, routeConfig)
-			if err == errGroupStale {
-				continue
-			}
-			return
-		default:
-			return nil, fmt.Errorf("unknown multiplexer [%s]", multiplexer)
+		l, err = tcpMuxGroup.HTTPConnectListen(ctx, group, groupKey, routeConfig)
+		if err == errGroupStale {
+			continue
 		}
+		return
 	}
 }
 
@@ -98,6 +97,7 @@ func (tmg *TCPMuxGroup) HTTPConnectListen(
 		// the first listener, listen on the real address
 		tcpMuxLn, errRet := tmg.ctl.tcpMuxHTTPConnectMuxer.Listen(ctx, &routeConfig)
 		if errRet != nil {
+			tmg.ctl.removeIf(group, func(cur *TCPMuxGroup) bool { return cur == tmg })
 			return nil, errRet
 		}
 
@@ -113,15 +113,15 @@ func (tmg *TCPMuxGroup) HTTPConnectListen(
 		ln = tmg.newListener(tcpMuxLn.Addr())
 		go tmg.worker(tcpMuxLn, tmg.acceptCh)
 	} else {
+		if !util.ConstantTimeEqString(tmg.groupKey, groupKey) {
+			return nil, ErrGroupAuthFailed
+		}
 		// route config in the same group must be equal
 		if tmg.group != group || tmg.domain != routeConfig.Domain ||
 			tmg.routeByHTTPUser != routeConfig.RouteByHTTPUser ||
-			tmg.username != routeConfig.Username ||
-			tmg.password != routeConfig.Password {
+			!util.ConstantTimeEqString(tmg.username, routeConfig.Username) ||
+			!util.ConstantTimeEqString(tmg.password, routeConfig.Password) {
 			return nil, ErrGroupParamsInvalid
-		}
-		if tmg.groupKey != groupKey {
-			return nil, ErrGroupAuthFailed
 		}
 		ln = tmg.newListener(tmg.lns[0].Addr())
 	}
